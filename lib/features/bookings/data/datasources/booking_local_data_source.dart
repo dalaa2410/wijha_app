@@ -24,6 +24,13 @@ class BookingLocalDataSource {
     }
   }
 
+   // يُستدعى عند تسجيل الخروج حتى لا تظهر حجوزاتك لمستخدمة أخرى على الجهاز نفسه
+  Future<void> clear() async {
+    try {
+      await _storage.delete(key: _key);
+    } catch (_) {}
+  }
+
   Future<void> writeAll(List<BookingModel> bookings) async {
     await _storage.write(
       key: _key,

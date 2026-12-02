@@ -1,4 +1,3 @@
-// lib/features/auth/presentation/screens/register_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
@@ -6,6 +5,8 @@ import 'package:wijha_app/core/di/injection.dart';
 import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/register_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
+import 'package:wijha_app/features/auth/presentation/screens/login_screen.dart';
+import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -20,7 +21,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
-  
+
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
 
@@ -35,13 +36,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   void _registerUser(BuildContext context) {
     if (!_formKey.currentState!.validate()) return;
-    
+
     context.read<RegisterCubit>().register(
-      name: _nameController.text.trim(),
-      email: _emailController.text.trim(),
-      password: _passwordController.text,
-      passwordConfirmation: _confirmPasswordController.text,
-    );
+          name: _nameController.text.trim(),
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+          passwordConfirmation: _confirmPasswordController.text,
+        );
   }
 
   @override
@@ -57,7 +58,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 backgroundColor: AppColors.primaryBlue,
               ),
             );
-            Navigator.pop(context);
+            if (state.autoLoggedIn) {
+              Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (_) => const TripsScreen()),
+                (route) => false,
+              );
+            } else {
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (_) => const LoginScreen()),
+              );
+            }
           } else if (state.status == RequestStatus.failure) {
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()
@@ -80,7 +92,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   // رأس الصفحة
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.only(top: 50, bottom: 28, left: 20, right: 20),
+                    padding: const EdgeInsets.only(
+                      top: 50,
+                      bottom: 28,
+                      left: 20,
+                      right: 20,
+                    ),
                     decoration: const BoxDecoration(
                       gradient: LinearGradient(
                         colors: [
@@ -103,7 +120,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 shape: BoxShape.circle,
                               ),
                               child: IconButton(
-                                icon: const Icon(Icons.arrow_back, color: Colors.white),
+                                icon: const Icon(
+                                  Icons.arrow_back,
+                                  color: Colors.white,
+                                ),
                                 onPressed: () => Navigator.pop(context),
                               ),
                             ),
@@ -180,13 +200,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const SizedBox(height: 10),
-                          
+
                           // الاسم الكامل
                           const Align(
                             alignment: Alignment.centerRight,
                             child: Text(
                               'الاسم الكامل',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.primaryNavy),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryNavy,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -200,7 +224,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               }
                               return null;
                             },
-                            decoration: _inputDecoration('أدخل اسمك الكامل', Icons.person_outline),
+                            decoration: _inputDecoration(
+                              'أدخل اسمك الكامل',
+                              Icons.person_outline,
+                            ),
                           ),
                           const SizedBox(height: 20),
 
@@ -209,7 +236,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             alignment: Alignment.centerRight,
                             child: Text(
                               'البريد الإلكتروني',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.primaryNavy),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryNavy,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -223,13 +254,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               if (value == null || value.trim().isEmpty) {
                                 return 'الرجاء إدخال البريد الإلكتروني';
                               }
-                              final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
+                              final emailRegex = RegExp(
+                                r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
+                              );
                               if (!emailRegex.hasMatch(value.trim())) {
                                 return 'الرجاء إدخال بريد إلكتروني صحيح';
                               }
                               return null;
                             },
-                            decoration: _inputDecoration('أدخل بريدك الإلكتروني', Icons.email_outlined),
+                            decoration: _inputDecoration(
+                              'أدخل بريدك الإلكتروني',
+                              Icons.email_outlined,
+                            ),
                           ),
                           const SizedBox(height: 20),
 
@@ -238,7 +274,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             alignment: Alignment.centerRight,
                             child: Text(
                               'كلمة المرور',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.primaryNavy),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryNavy,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -251,14 +291,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               if (value == null || value.isEmpty) {
                                 return 'الرجاء إدخال كلمة المرور';
                               }
-                              if (value.length < 6) {
-                                return 'كلمة المرور يجب ألا تقل عن 6 أحرف';
+                              if (value.length < 8) {
+                                return 'كلمة المرور يجب ألا تقل عن 8 أحرف';
                               }
                               return null;
                             },
-                            decoration: _passwordInputDecoration('أدخل كلمة المرور', _obscurePassword, () {
-                              setState(() => _obscurePassword = !_obscurePassword);
-                            }),
+                            decoration: _passwordInputDecoration(
+                              'أدخل كلمة المرور',
+                              _obscurePassword,
+                              () {
+                                setState(
+                                  () => _obscurePassword = !_obscurePassword,
+                                );
+                              },
+                            ),
                           ),
                           const SizedBox(height: 20),
 
@@ -267,7 +313,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             alignment: Alignment.centerRight,
                             child: Text(
                               'تأكيد كلمة المرور',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.primaryNavy),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryNavy,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -285,9 +335,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               }
                               return null;
                             },
-                            decoration: _passwordInputDecoration('أعد إدخال كلمة المرور', _obscureConfirmPassword, () {
-                              setState(() => _obscureConfirmPassword = !_obscureConfirmPassword);
-                            }),
+                            decoration: _passwordInputDecoration(
+                              'أعد إدخال كلمة المرور',
+                              _obscureConfirmPassword,
+                              () {
+                                setState(
+                                  () => _obscureConfirmPassword =
+                                      !_obscureConfirmPassword,
+                                );
+                              },
+                            ),
                           ),
                           const SizedBox(height: 30),
 
@@ -297,19 +354,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             child: ElevatedButton(
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.primaryBlue,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
                                 elevation: 2,
                               ),
-                              onPressed: isLoading ? null : () => _registerUser(context),
+                              onPressed: isLoading
+                                  ? null
+                                  : () => _registerUser(context),
                               child: isLoading
                                   ? const SizedBox(
                                       width: 22,
                                       height: 22,
-                                      child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.5,
+                                        color: Colors.white,
+                                      ),
                                     )
                                   : const Text(
                                       'إنشاء الحساب',
-                                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
                                     ),
                             ),
                           ),
@@ -319,12 +387,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Text('لديك حساب بالفعل؟ ', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                              const Text(
+                                'لديك حساب بالفعل؟ ',
+                                style: TextStyle(
+                                  color: Colors.grey,
+                                  fontSize: 13,
+                                ),
+                              ),
                               GestureDetector(
                                 onTap: () => Navigator.pop(context),
                                 child: const Text(
                                   'تسجيل الدخول',
-                                  style: TextStyle(color: AppColors.primaryBlue, fontWeight: FontWeight.bold, fontSize: 13),
+                                  style: TextStyle(
+                                    color: AppColors.primaryBlue,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                             ],
@@ -350,29 +428,60 @@ class _RegisterScreenState extends State<RegisterScreen> {
       filled: true,
       fillColor: Colors.grey.shade50,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: Colors.grey.shade200)),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: Colors.grey.shade200)),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: AppColors.primaryBlue, width: 1.5)),
-      errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Colors.red, width: 1)),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: Colors.grey.shade200),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: Colors.grey.shade200),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: AppColors.primaryBlue, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Colors.red, width: 1),
+      ),
     );
   }
 
-  InputDecoration _passwordInputDecoration(String hint, bool obscure, VoidCallback onToggle) {
+  InputDecoration _passwordInputDecoration(
+    String hint,
+    bool obscure,
+    VoidCallback onToggle,
+  ) {
     return InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 14),
       suffixIcon: Icon(Icons.lock_outline, color: Colors.grey.shade500),
       prefixIcon: IconButton(
-        icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined, color: Colors.grey.shade500),
+        icon: Icon(
+          obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+          color: Colors.grey.shade500,
+        ),
         onPressed: onToggle,
       ),
       filled: true,
       fillColor: Colors.grey.shade50,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: Colors.grey.shade200)),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: Colors.grey.shade200)),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: AppColors.primaryBlue, width: 1.5)),
-      errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Colors.red, width: 1)),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: Colors.grey.shade200),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: Colors.grey.shade200),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: AppColors.primaryBlue, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Colors.red, width: 1),
+      ),
     );
   }
 }

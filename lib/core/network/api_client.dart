@@ -46,6 +46,7 @@ class ApiClient {
 
     if (status == 401) return UnauthorizedException(message);
     if (status == 409) return ConflictException(message);
+    if (status == 429) return const TooManyRequestsException();
     if (status == 422) {
       final errors = _parseErrors(data);
       final first = errors.values.firstOrNull?.firstOrNull;

@@ -10,23 +10,40 @@ class AuthRepositoryImpl implements AuthRepository {
   @override
   Future<void> login(String email, String password) async {
     final token = await remote.login(email, password);
-    await storage.save(token); // بعدها يضيفه الـ Interceptor لكل طلب تلقائيًا
+    await storage.save(token);
   }
 
   @override
   Future<void> forgotPassword(String email) => remote.forgotPassword(email);
 
-  
   @override
-  Future<void> register({
+  Future<void> logout() async {
+    try {
+      await remote.logout();
+    } catch (_) {
+      // نكمل مسح الجلسة المحلية حتى لو تعذّر الوصول للخادم
+    } finally {
+      await storage.clear();
+    }
+  }
+
+  @override
+  Future<bool> register({
     required String name,
     required String email,
     required String password,
     required String passwordConfirmation,
-  }) => remote.register(
-        name: name,
-        email: email,
-        password: password,
-        passwordConfirmation: passwordConfirmation,
-      );
+  }) async {
+    final token = await remote.register(
+      name: name,
+      email: email,
+      password: password,
+      passwordConfirmation: passwordConfirmation,
+    );
+    if (token != null && token.isNotEmpty) {
+      await storage.save(token);
+      return true;
+    }
+    return false;
+  }
 }

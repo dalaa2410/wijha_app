@@ -1,3 +1,4 @@
+import 'package:wijha_app/core/utils/json_parsing.dart';
 import '../../domain/entities/seat_map.dart';
 import 'seat_model.dart';
 
@@ -27,7 +28,7 @@ class SeatMapModel extends SeatMap {
 
     return SeatMapModel(
       tripId: ((trip['trip_id'] ?? trip['id']) as num).toInt(),
-      pricePerSeat: (trip['price_per_seat'] as num).toInt(),
+      pricePerSeat: asInt(trip['price_per_seat']) ?? 0,
       // الباك لم يعد يرسل العملة: نفترض الليرة السورية حتى يؤكد غير ذلك
       currency: trip['currency']?.toString() ?? 'SYP',
       busNumber: bus['bus_number'].toString(),

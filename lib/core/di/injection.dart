@@ -4,7 +4,9 @@ import 'package:get_it/get_it.dart';
 import 'package:wijha_app/core/config/app_config.dart';
 import 'package:wijha_app/core/network/api_client.dart';
 import 'package:wijha_app/core/network/auth_interceptor.dart';
+import 'package:wijha_app/core/network/safe_log_interceptor.dart';
 import 'package:wijha_app/core/network/token_storage.dart';
+import 'package:wijha_app/core/session/session_manager.dart';
 import 'package:wijha_app/features/auth/data/datasources/auth_remote_data_source.dart';
 import 'package:wijha_app/features/auth/data/datasources/seat_data_source.dart';
 import 'package:wijha_app/features/auth/data/repositories/auth_repository_impl.dart';
@@ -29,6 +31,13 @@ final sl = GetIt.instance; // service locator: مخزن مركزي للكائن�
 void setupDependencies() {
   sl.registerLazySingleton(() => TokenStorage());
 
+  // إدارة الجلسة: مسح الـ Token وحجوزاتك المحلية عند الخروج أو انتهاء الجلسة
+  sl.registerLazySingleton(
+    () => SessionManager(
+      sl<TokenStorage>(),
+      cleanups: [() => sl<BookingLocalDataSource>().clear()],
+    ),
+  );
   sl.registerLazySingleton(() {
     final dio = Dio(BaseOptions(
       baseUrl: AppConfig.baseUrl,
@@ -40,14 +49,16 @@ void setupDependencies() {
         'ngrok-skip-browser-warning': 'true',
       },
     ));
-    dio.interceptors.add(AuthInterceptor(sl<TokenStorage>()));
-    if (kDebugMode) {
-      // requestHeader: false حتى لا يُطبع الـ Token في السجل
-      dio.interceptors.add(LogInterceptor(
-        requestHeader: false,
-        requestBody: true,
-        responseBody: true,
-      ));
+    dio.interceptors.add(
+      AuthInterceptor(
+        sl<TokenStorage>(),
+        onUnauthorized: () => sl<SessionManager>().expire(
+          'انتهت الجلسة، سجّلي الدخول من جديد',
+        ),
+      ),
+    );        if (kDebugMode) {
+      // لا يطبع الترويسات (فيها الـ Token) ولا أجسام مسارات /auth/ (كلمة المرور)
+      dio.interceptors.add(SafeLogInterceptor());
     }
     return ApiClient(dio);
   });

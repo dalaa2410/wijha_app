@@ -11,7 +11,6 @@ class AuthRemoteDataSource {
       ApiEndpoints.login,
       body: {'email': email, 'password': password},
     );
-    // سكربت Postman يقرأ data.token أو token، فندعم الاثنين
     final data = json['data'];
     final token = (data is Map ? data['token'] : null) ?? json['token'];
     if (token == null) {
@@ -20,8 +19,15 @@ class AuthRemoteDataSource {
     return token.toString();
   }
 
+  Future<void> logout() async {
+    final json = await client.post(ApiEndpoints.logout);
+    if (json['success'] == false) {
+      throw UnknownException(json['message']?.toString());
+    }
+  }
+
   Future<void> forgotPassword(String email) async {
-    final json = await client.post(
+      final json = await client.post(
       ApiEndpoints.forgotPassword,
       body: {'email': email},
     );
@@ -30,23 +36,26 @@ class AuthRemoteDataSource {
     }
   }
 
-  Future<void> register({
-  required String name,
-  required String email,
-  required String password,
-  required String passwordConfirmation,
-}) async {
-  final json = await client.post(
-    ApiEndpoints.register,
-    body: {
-      'name': name,
-      'email': email,
-      'password': password,
-      'password_confirmation': passwordConfirmation,
-    },
-  );
-  if (json['success'] == false) {
-    throw UnknownException(json['message']?.toString());
+  Future<String?> register({
+    required String name,
+    required String email,
+    required String password,
+    required String passwordConfirmation,
+  }) async {
+    final json = await client.post(
+      ApiEndpoints.register,
+      body: {
+        'name': name,
+        'email': email,
+        'password': password,
+        'password_confirmation': passwordConfirmation,
+      },
+    );
+    if (json['success'] == false) {
+      throw UnknownException(json['message']?.toString());
+    }
+    final data = json['data'];
+    final token = (data is Map ? data['token'] : null) ?? json['token'];
+    return token?.toString();
   }
-}
 }

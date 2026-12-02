@@ -1,4 +1,3 @@
-// lib/features/auth/presentation/cubit/register_cubit.dart
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:wijha_app/core/network/api_exception.dart';
 import '../../domain/repositories/auth_repository.dart';
@@ -16,14 +15,17 @@ class RegisterCubit extends Cubit<RequestState> {
   }) async {
     emit(const RequestState(status: RequestStatus.loading));
     try {
-      await repository.register(
+      final isLoggedIn = await repository.register(
         name: name,
         email: email,
         password: password,
         passwordConfirmation: passwordConfirmation,
       );
       if (isClosed) return;
-      emit(const RequestState(status: RequestStatus.success));
+      emit(RequestState(
+        status: RequestStatus.success,
+        autoLoggedIn: isLoggedIn,
+      ));
     } on ApiException catch (e) {
       if (isClosed) return;
       emit(RequestState(status: RequestStatus.failure, message: e.message));

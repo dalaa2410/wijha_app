@@ -5,8 +5,14 @@ enum RequestStatus { initial, loading, success, failure }
 class RequestState extends Equatable {
   final RequestStatus status;
   final String? message;
-  const RequestState({this.status = RequestStatus.initial, this.message});
+  final bool autoLoggedIn;
+
+  const RequestState({
+    this.status = RequestStatus.initial,
+    this.message,
+    this.autoLoggedIn = false,
+  });
 
   @override
-  List<Object?> get props => [status, message];
+  List<Object?> get props => [status, message, autoLoggedIn];
 }

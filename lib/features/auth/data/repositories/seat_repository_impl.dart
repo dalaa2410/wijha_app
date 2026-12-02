@@ -16,10 +16,6 @@ class SeatRepositoryImpl implements SeatRepository {
       dataSource.reserveSeats(tripId, seatIds);
 
   @override
-  Future<void> confirmBooking(int bookingId, String paymentReference) =>
-      dataSource.confirmBooking(bookingId, paymentReference);
-
-  @override
   Future<void> cancelBooking(int bookingId) =>
       dataSource.cancelBooking(bookingId);
 }

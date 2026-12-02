@@ -15,14 +15,9 @@ import 'payment_success_screen.dart';
 
 enum _LeaveChoice { cancelBooking, leave, stay }
 
-/// شاشة تفاصيل الحجز: معلّق (عدّاد + دفع عبر المتصفح + إلغاء) أو مدفوع
-/// (تذكرة + إلغاء) أو منتهٍ/ملغى (عرض فقط). تعيد true عند الإغلاق ليُحدَّث ما قبلها.
 class BookingDetailsScreen extends StatelessWidget {
   final Booking booking;
   const BookingDetailsScreen({super.key, required this.booking});
-
-  // يمنع ظهور نافذة "هل أكملت الدفع؟" مرتين
-  static bool _asking = false;
 
   @override
   Widget build(BuildContext context) {
@@ -32,7 +27,6 @@ class BookingDetailsScreen extends StatelessWidget {
         booking: booking,
       )..start(),
       child: BlocConsumer<BookingDetailsCubit, BookingDetailsState>(
-        // العدّاد يغيّر الحالة كل ثانية، فنستمع فقط للتغيرات المهمة
         listenWhen: (prev, curr) =>
             prev.flow != curr.flow ||
             prev.message != curr.message ||
@@ -41,7 +35,6 @@ class BookingDetailsScreen extends StatelessWidget {
         listener: _onState,
         builder: (context, state) {
           return PopScope(
-            // الحجز المعلّق القائم: نسأل قبل الخروج
             canPop: !(state.canPay || state.isBusy),
             onPopInvokedWithResult: (didPop, result) {
               if (!didPop) _askBeforeLeaving(context);
@@ -58,9 +51,15 @@ class BookingDetailsScreen extends StatelessWidget {
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
-              // عند العودة من المتصفح نسأل: هل أكملت الدفع؟
+              // التحقق الصامت من السيرفر فور العودة من المتصفح بدون أي Dialog
               body: AppResumeListener(
-                onResumed: () => _onAppResumed(context),
+                onResumed: () {
+                  final cubit = context.read<BookingDetailsCubit>();
+                  if (cubit.state.flow == BookingFlow.awaitingPayment ||
+                      cubit.state.flow == BookingFlow.active) {
+                    cubit.verifyPaymentOnServer();
+                  }
+                },
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -81,17 +80,15 @@ class BookingDetailsScreen extends StatelessWidget {
     );
   }
 
-  // ───────────── ردود الفعل على تغيّر الحالة ─────────────
   void _onState(BuildContext context, BookingDetailsState state) {
     final messenger = ScaffoldMessenger.of(context);
 
-    // جلسة دفع جاهزة: نفتح صفحة الدفع في المتصفح
     if (state.session != null) {
       _openPayment(context, state.session!);
       return;
     }
 
-    // اكتمل الدفع: نعرض شاشة النجاح
+    // فور تأكيد السيرفر: تفتح بطاقة التذكرة تلقائياً
     if (state.receipt != null) {
       _showSuccess(context, state.receipt!);
       return;
@@ -107,7 +104,6 @@ class BookingDetailsScreen extends StatelessWidget {
       return;
     }
 
-    // رسالة خطأ (فشل الدفع أو الإلغاء)
     final showError =
         state.message != null &&
         (state.flow == BookingFlow.failure ||
@@ -124,7 +120,6 @@ class BookingDetailsScreen extends StatelessWidget {
     }
   }
 
-  // ───────────── الدفع عبر المتصفح ─────────────
   Future<void> _openPayment(
     BuildContext context,
     PaymentSession session,
@@ -147,36 +142,6 @@ class BookingDetailsScreen extends StatelessWidget {
     }
   }
 
-  // عاد المستخدم إلى التطبيق وهو بانتظار نتيجة الدفع
-  Future<void> _onAppResumed(BuildContext context) async {
-    final cubit = context.read<BookingDetailsCubit>();
-    if (cubit.state.flow != BookingFlow.awaitingPayment || _asking) return;
-
-    _asking = true;
-    final paid = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('هل أكملت الدفع؟'),
-        content: const Text(
-          'إن أكدت الدفع في صفحة المتصفح وظهرت لك التذكرة، اضغط "نعم".',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('لا، لم أكمل'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('نعم، أكملت الدفع'),
-          ),
-        ],
-      ),
-    );
-    _asking = false;
-    if (paid == null || !context.mounted) return;
-    cubit.paymentClosed(paid: paid);
-  }
-
   Future<void> _showSuccess(
     BuildContext context,
     PaymentReceipt receipt,
@@ -190,7 +155,6 @@ class BookingDetailsScreen extends StatelessWidget {
     );
   }
 
-  // ───────────── الإلغاء ─────────────
   Future<void> _confirmCancel(BuildContext context, bool paid) async {
     final cubit = context.read<BookingDetailsCubit>();
     final yes = await showDialog<bool>(
@@ -220,7 +184,6 @@ class BookingDetailsScreen extends StatelessWidget {
     if (yes == true) cubit.cancel();
   }
 
-  // عند الضغط على رجوع والحجز المعلّق قائم
   Future<void> _askBeforeLeaving(BuildContext context) async {
     final cubit = context.read<BookingDetailsCubit>();
     if (cubit.state.isBusy) return;
@@ -266,7 +229,6 @@ class BookingDetailsScreen extends StatelessWidget {
     }
   }
 
-  // ───────────── بطاقة تفاصيل الحجز ─────────────
   Widget _bookingCard(BookingDetailsState state) {
     final b = state.booking;
     final hasRoute = b.origin != null && b.destination != null;
@@ -372,8 +334,11 @@ class BookingDetailsScreen extends StatelessWidget {
     );
   }
 
-  // ───────────── الأزرار والبطاقات السفلية ─────────────
   Widget _payButton(BuildContext context, BookingDetailsState state) {
+    final isLoading =
+        state.flow == BookingFlow.startingPayment ||
+        state.flow == BookingFlow.verifyingPayment;
+
     return SizedBox(
       width: double.infinity,
       height: 52,
@@ -385,11 +350,10 @@ class BookingDetailsScreen extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
           ),
         ),
-        // يتعطل عند انتهاء المهلة أو التعارض أو أثناء الدفع والإلغاء
-        onPressed: state.canPay
+        onPressed: (state.canPay && !isLoading)
             ? () => context.read<BookingDetailsCubit>().pay()
             : null,
-        icon: state.flow == BookingFlow.startingPayment
+        icon: isLoading
             ? const SizedBox(
                 width: 20,
                 height: 20,
@@ -403,7 +367,9 @@ class BookingDetailsScreen extends StatelessWidget {
                 color: state.canPay ? Colors.white : Colors.grey.shade600,
               ),
         label: Text(
-          'ادفع الآن عبر المتصفح',
+          state.flow == BookingFlow.verifyingPayment
+              ? 'جارٍ التحقق من الدفع...'
+              : 'ادفع الآن عبر المتصفح',
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
@@ -478,19 +444,9 @@ class BookingDetailsScreen extends StatelessWidget {
           ],
           _cancelButton(context, state),
         ];
-      case BookingFlow.awaitingPayment:
-        return [
-          _AwaitingPaymentCard(
-            onReopen: () => _openUrl(context, state.booking.paymentUrl),
-            onDone: () =>
-                context.read<BookingDetailsCubit>().paymentClosed(paid: true),
-            onNotDone: () =>
-                context.read<BookingDetailsCubit>().paymentClosed(paid: false),
-          ),
-        ];
       case BookingFlow.expired:
         return [
-          _payButton(context, state), // معطّل
+          _payButton(context, state),
           const SizedBox(height: 16),
           _NoticeCard(
             color: AppColors.errorRed,
@@ -503,7 +459,7 @@ class BookingDetailsScreen extends StatelessWidget {
         ];
       case BookingFlow.conflict:
         return [
-          _payButton(context, state), // معطّل
+          _payButton(context, state),
           const SizedBox(height: 16),
           _NoticeCard(
             color: AppColors.errorRed,
@@ -527,6 +483,8 @@ class BookingDetailsScreen extends StatelessWidget {
         ];
       case BookingFlow.active:
       case BookingFlow.startingPayment:
+      case BookingFlow.awaitingPayment:
+      case BookingFlow.verifyingPayment:
       case BookingFlow.failure:
       case BookingFlow.cancelling:
         return [
@@ -538,90 +496,6 @@ class BookingDetailsScreen extends StatelessWidget {
   }
 }
 
-// بطاقة "بانتظار إتمام الدفع في المتصفح"
-class _AwaitingPaymentCard extends StatelessWidget {
-  final VoidCallback onReopen;
-  final VoidCallback onDone;
-  final VoidCallback onNotDone;
-
-  const _AwaitingPaymentCard({
-    required this.onReopen,
-    required this.onDone,
-    required this.onNotDone,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.primaryBlue.withValues(alpha: 0.4),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.hourglass_top_rounded, color: AppColors.primaryBlue),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'بانتظار إتمام الدفع في المتصفح',
-                  style: TextStyle(
-                    color: AppColors.primaryBlue,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'أكّد الدفع في صفحة المتصفح، ثم عد إلى التطبيق واضغط "أكملت الدفع".',
-            style: TextStyle(color: Colors.grey.shade700),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            height: 48,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.successGreen,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              onPressed: onDone,
-              child: const Text(
-                'أكملت الدفع',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: onReopen,
-            icon: const Icon(Icons.open_in_browser, size: 18),
-            label: const Text('فتح صفحة الدفع مرة أخرى'),
-          ),
-          TextButton(
-            onPressed: onNotDone,
-            child: const Text('لم أكمل الدفع'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// بطاقة الحالة العلوية: عدّاد للمعلّق، وشريط للمؤكد والملغى
 class _StatusBanner extends StatelessWidget {
   final BookingDetailsState state;
   const _StatusBanner({required this.state});

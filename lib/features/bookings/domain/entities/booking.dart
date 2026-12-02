@@ -18,6 +18,12 @@ class Booking extends Equatable {
   final BookingStatus status; // الحالة المخزّنة
   final String? paymentUrl; // رابط جلسة الدفع / التذكرة
 
+  // تأتي من الباك بعد تأكيد الدفع
+  final String? ticketCode;
+  final String? paymentReference;
+  final String? paymentGateway;
+  final DateTime? confirmedAt;
+
   const Booking({
     required this.id,
     required this.tripId,
@@ -33,6 +39,10 @@ class Booking extends Equatable {
     required this.createdAt,
     required this.status,
     required this.paymentUrl,
+    this.ticketCode,
+    this.paymentReference,
+    this.paymentGateway,
+    this.confirmedAt,
   });
 
   bool get isHoldExpired => !expiresAt.isAfter(DateTime.now());
@@ -63,6 +73,10 @@ class Booking extends Equatable {
       createdAt: createdAt,
       status: status ?? this.status,
       paymentUrl: paymentUrl ?? this.paymentUrl,
+      ticketCode: ticketCode,
+      paymentReference: paymentReference,
+      paymentGateway: paymentGateway,
+      confirmedAt: confirmedAt,
     );
   }
 
@@ -82,5 +96,9 @@ class Booking extends Equatable {
     createdAt,
     status,
     paymentUrl,
+    ticketCode,
+    paymentReference,
+    paymentGateway,
+    confirmedAt,
   ];
 }

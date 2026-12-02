@@ -27,3 +27,8 @@ class ServerException extends ApiException {         // 5xx
 class UnknownException extends ApiException {
   const UnknownException([String? m]) : super(m ?? 'حدث خطأ غير متوقع');
 }
+
+class TooManyRequestsException extends ApiException {   // 429
+  const TooManyRequestsException()
+    : super('عدد المحاولات كبير. انتظري دقيقة ثم أعيدي المحاولة');
+}

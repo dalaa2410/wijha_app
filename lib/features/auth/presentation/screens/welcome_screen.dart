@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/features/auth/presentation/screens/login_screen.dart';
+// أضيفي هذا الاستيراد في أعلى welcome_screen.dart:
+import 'package:wijha_app/features/auth/presentation/screens/register_screen.dart';
 
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
@@ -113,7 +115,13 @@ class WelcomeScreen extends StatelessWidget {
                                     ),
                                   ),
                                   onPressed: () {
-                                    // TODO: الانتقال إلى شاشة إنشاء الحساب
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (context) =>
+                                            const RegisterScreen(),
+                                      ),
+                                    );
                                   },
                                   child: const Text(
                                     'ابدأ الآن',

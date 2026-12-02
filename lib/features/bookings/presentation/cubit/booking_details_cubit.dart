@@ -8,15 +8,16 @@ import '../../domain/entities/payment_session.dart';
 import '../../domain/repositories/booking_repository.dart';
 
 enum BookingFlow {
-  active, // حجز معلّق والمهلة جارية
-  startingPayment, // جارٍ طلب جلسة الدفع من الباك
-  awaitingPayment, // نافذة الدفع مفتوحة
-  confirmed, // حجز مدفوع ومؤكد
-  expired, // انتهت المهلة
-  conflict, // تعارض (409) عند بدء الدفع
-  failure, // فشل مؤقت: يمكن المحاولة من جديد
-  cancelling, // جارٍ الإلغاء
-  cancelled, // تم الإلغاء
+  active,
+  startingPayment,
+  awaitingPayment,
+  verifyingPayment, // حالة التحقق الصامت من السيرفر عند العودة من المتصفح
+  confirmed,
+  expired,
+  conflict,
+  failure,
+  cancelling,
+  cancelled,
 }
 
 class BookingDetailsState extends Equatable {
@@ -24,8 +25,8 @@ class BookingDetailsState extends Equatable {
   final BookingFlow flow;
   final int secondsRemaining;
   final String? message;
-  final PaymentSession? session; // جلسة تنتظر فتح نافذة الدفع (مرة واحدة)
-  final PaymentReceipt? receipt; // إيصال يعرض شاشة النجاح (مرة واحدة)
+  final PaymentSession? session;
+  final PaymentReceipt? receipt;
 
   const BookingDetailsState({
     required this.booking,
@@ -36,19 +37,20 @@ class BookingDetailsState extends Equatable {
     this.receipt,
   });
 
-  // الدفع: فقط والحجز المؤقت قائم (يتعطل عند الانتهاء والتعارض والإلغاء)
   bool get canPay =>
-      flow == BookingFlow.active || flow == BookingFlow.failure;
+      flow == BookingFlow.active ||
+      flow == BookingFlow.awaitingPayment ||
+      flow == BookingFlow.failure;
 
-  // الإلغاء: للحجز المعلّق والمدفوع
   bool get canCancel =>
       flow == BookingFlow.active ||
+      flow == BookingFlow.awaitingPayment ||
       flow == BookingFlow.failure ||
       flow == BookingFlow.confirmed;
 
   bool get isBusy =>
       flow == BookingFlow.startingPayment ||
-      flow == BookingFlow.awaitingPayment ||
+      flow == BookingFlow.verifyingPayment ||
       flow == BookingFlow.cancelling;
 
   BookingDetailsState copyWith({
@@ -79,7 +81,7 @@ class BookingDetailsState extends Equatable {
 class BookingDetailsCubit extends Cubit<BookingDetailsState> {
   final BookingRepository repository;
   Timer? _timer;
-  PaymentSession? _lastSession; // آخر جلسة دفع (للإيصال)
+  PaymentSession? _lastSession;
 
   BookingDetailsCubit({required this.repository, required Booking booking})
     : super(
@@ -104,14 +106,12 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
 
   bool get _deadlinePassed => state.booking.isHoldExpired;
 
-  // العدّاد يعمل فقط للحجز المعلّق
   void start() {
     if (state.flow != BookingFlow.active) return;
     _tick();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
-  // نحسب المتبقي من وقت الانتهاء نفسه في كل مرة (لا نعدّ تنازليًا)
   void _tick() {
     if (isClosed ||
         state.flow == BookingFlow.confirmed ||
@@ -120,7 +120,9 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
     }
     final remaining = _remaining(state.booking);
     final canExpire =
-        state.flow == BookingFlow.active || state.flow == BookingFlow.failure;
+        state.flow == BookingFlow.active ||
+        state.flow == BookingFlow.awaitingPayment ||
+        state.flow == BookingFlow.failure;
 
     if (remaining == 0 && canExpire) {
       _timer?.cancel();
@@ -130,7 +132,6 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
     }
   }
 
-  // الخطوة 1 من الدفع: نطلب جلسة من الباك، ثم تفتح الواجهة نافذة الدفع
   Future<void> pay() async {
     if (!state.canPay) return;
     emit(state.copyWith(flow: BookingFlow.startingPayment, clearMessage: true));
@@ -147,7 +148,7 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
           session: session,
         ),
       );
-      emit(state.copyWith(clearSession: true)); // الجلسة تُستهلك مرة واحدة
+      emit(state.copyWith(clearSession: true));
     } on ConflictException catch (e) {
       if (isClosed) return;
       emit(state.copyWith(flow: BookingFlow.conflict, message: e.message));
@@ -170,52 +171,66 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
     }
   }
 
-  // الخطوة 2: يؤكد المستخدم أنه أكمل الدفع في المتصفح (paid) أو لا
-  Future<void> paymentClosed({required bool paid}) async {
-    if (isClosed || state.flow != BookingFlow.awaitingPayment) return;
+  /// التحقق الأمني التلقائي من السيرفر عند العودة من المتصفح بدون أي سؤال للمستخدم
+  Future<void> verifyPaymentOnServer() async {
+    if (isClosed ||
+        state.flow == BookingFlow.confirmed ||
+        state.flow == BookingFlow.verifyingPayment) {
+      return;
+    }
 
-    if (paid) {
-      try {
-        await repository.markPaid(state.booking.id);
-      } catch (_) {}
-      final updated =
-          await repository.getBooking(state.booking.id) ??
-          state.booking.copyWith(status: BookingStatus.confirmed);
+    final previousFlow = state.flow;
+    emit(state.copyWith(flow: BookingFlow.verifyingPayment, clearMessage: true));
+
+    try {
+      final updated = await repository.syncBookingStatus(state.booking.id);
       if (isClosed) return;
-      _timer?.cancel();
-      final receipt = PaymentReceipt(
-        booking: updated,
-        session:
-            _lastSession ??
-            PaymentSession(
-              gateway: 'sandbox',
-              sessionId: '',
-              amount: updated.totalPrice,
-              currency: updated.currency,
-              checkoutUrl: updated.paymentUrl ?? '',
-            ),
-        paidAt: DateTime.now(),
-      );
-      emit(
-        state.copyWith(
+
+      if (updated != null && updated.status == BookingStatus.confirmed) {
+        _timer?.cancel();
+        final receipt = PaymentReceipt(
           booking: updated,
-          flow: BookingFlow.confirmed,
-          receipt: receipt,
-        ),
-      );
-      emit(state.copyWith(clearReceipt: true)); // الإيصال يُستهلك مرة واحدة
-    } else {
-      // لم يُكمل المستخدم الدفع: نعيد الحجز إلى حالته (دون رسالة خطأ)
+          session:
+              _lastSession ??
+              PaymentSession(
+                gateway: 'sandbox',
+                sessionId: '',
+                amount: updated.totalPrice,
+                currency: updated.currency,
+                checkoutUrl: updated.paymentUrl ?? '',
+              ),
+          paidAt: DateTime.now(),
+        );
+        emit(
+          state.copyWith(
+            booking: updated,
+            flow: BookingFlow.confirmed,
+            receipt: receipt,
+          ),
+        );
+        emit(state.copyWith(clearReceipt: true));
+      } else if (updated != null && updated.status == BookingStatus.cancelled) {
+        _timer?.cancel();
+        emit(state.copyWith(booking: updated, flow: BookingFlow.cancelled));
+      } else {
+        // السيرفر لم يؤكد الدفع بعد: نعود للحالة النشطة ليستمر العدّاد أو يعيد فتح المتصفح
+        emit(
+          state.copyWith(
+            booking: updated ?? state.booking,
+            flow: _deadlinePassed ? BookingFlow.expired : previousFlow,
+          ),
+        );
+      }
+    } catch (_) {
+      if (isClosed) return;
       emit(
         state.copyWith(
-          flow: _deadlinePassed ? BookingFlow.expired : BookingFlow.active,
-          clearMessage: true,
+          flow: _deadlinePassed ? BookingFlow.expired : previousFlow,
         ),
       );
     }
   }
 
-  // إلغاء الحجز (المعلّق أو المدفوع)
   Future<void> cancel() async {
     if (!state.canCancel) return;
     final wasConfirmed = state.flow == BookingFlow.confirmed;

@@ -1,10 +1,44 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class TokenStorage {
   final _storage = const FlutterSecureStorage();
   static const _key = 'auth_token';
 
-  Future<String?> read() => _storage.read(key: _key);
-  Future<void> save(String token) => _storage.write(key: _key, value: token);
-  Future<void> clear() => _storage.delete(key: _key);
+  Future<String?> read() async {
+    try {
+      return await _storage.read(key: _key);
+    } catch (e) {
+      if (kDebugMode) debugPrint('TokenStorage.read failed: $e');
+      // البيانات المشفّرة تالفة (غالبًا بعد إعادة تثبيت التطبيق):
+      // نمسح التخزين ونتصرف كأنه لا يوجد Token
+      await _wipe();
+      return null;
+    }
+  }
+
+  Future<void> save(String token) async {
+    try {
+      await _storage.write(key: _key, value: token);
+    } catch (e) {
+      if (kDebugMode) debugPrint('TokenStorage.save failed: $e');
+      // إن كان التخزين تالفًا نمسحه ونحاول مرة واحدة فقط
+      await _wipe();
+      await _storage.write(key: _key, value: token);
+    }
+  }
+
+  Future<void> clear() async {
+    try {
+      await _storage.delete(key: _key);
+    } catch (e) {
+      if (kDebugMode) debugPrint('TokenStorage.clear failed: $e');
+    }
+  }
+
+  Future<void> _wipe() async {
+    try {
+      await _storage.deleteAll();
+    } catch (_) {}
+  }
 }

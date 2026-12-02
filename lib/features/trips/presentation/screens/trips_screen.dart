@@ -9,6 +9,7 @@ import '../../domain/entities/trip.dart';
 import '../../domain/repositories/trip_repository.dart';
 import '../cubit/trips_cubit.dart';
 import '../widgets/trip_card.dart';
+import 'package:wijha_app/features/account/presentation/screens/account_screen.dart';
 
 /// شاشة الرحلات. المعاملان اختياريان: عند تمرير المدينتين يظهر المسار في العنوان
 /// ويُرسلان للباك كمرشحات (يمكن ربطهما بشاشة بحث لاحقًا).
@@ -105,10 +106,7 @@ class _TripsViewState extends State<_TripsView> {
                   ? '${widget.origin} ← ${widget.destination}'
                   : 'الرحلات المتاحة',
               textDirection: TextDirection.rtl,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 17,
-              ),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
             ),
             Text(
               hasRoute ? 'ذهاب · خدمة مباشرة' : 'اختر رحلتك',
@@ -174,16 +172,15 @@ class _TripsViewState extends State<_TripsView> {
               onShowAll: () => cubit.changeDate(null),
               onRefresh: () => cubit.load(),
             )
-          else
-            ...[
-              for (var i = 0; i < trips.length; i++)
-                TripCard(
-                  trip: trips[i],
-                  // أقرب رحلة موعدًا تُبرَز بإطار أزرق كما في التصميم
-                  highlighted: i == 0 && state.sort == TripSort.time,
-                  onTap: () => _openSeats(context, trips[i]),
-                ),
-            ],
+          else ...[
+            for (var i = 0; i < trips.length; i++)
+              TripCard(
+                trip: trips[i],
+                // أقرب رحلة موعدًا تُبرَز بإطار أزرق كما في التصميم
+                highlighted: i == 0 && state.sort == TripSort.time,
+                onTap: () => _openSeats(context, trips[i]),
+              ),
+          ],
           if (state.isLoadingMore)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -239,8 +236,9 @@ class _DateBar extends StatelessWidget {
           IconButton(
             tooltip: 'اليوم التالي',
             icon: const Icon(Icons.chevron_left),
-            onPressed: () =>
-                onChange(sel == null ? today : sel.add(const Duration(days: 1))),
+            onPressed: () => onChange(
+              sel == null ? today : sel.add(const Duration(days: 1)),
+            ),
           ),
           IconButton(
             tooltip: 'اليوم السابق',
@@ -516,9 +514,10 @@ class _BottomNav extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const MyBookingsScreen()),
           );
         } else if (i == 2) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(const SnackBar(content: Text('قريبًا')));
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const AccountScreen()),
+          );
         }
       },
       items: const [

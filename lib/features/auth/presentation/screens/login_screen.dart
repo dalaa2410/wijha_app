@@ -7,7 +7,6 @@ import 'package:wijha_app/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:wijha_app/features/auth/presentation/screens/register_screen.dart'; // <-- تم الاستيراد هنا
-import 'package:wijha_app/features/auth/presentation/screens/seat_map_screen.dart';
 import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -261,9 +260,6 @@ class _LoginScreenState extends State<LoginScreen> {
                             validator: (value) {
                               if (value == null || value.isEmpty) {
                                 return 'الرجاء إدخال كلمة المرور';
-                              }
-                              if (value.length < 6) {
-                                return 'كلمة المرور يجب ألا تقل عن 6 أحرف';
                               }
                               return null;
                             },

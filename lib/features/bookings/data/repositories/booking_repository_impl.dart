@@ -19,7 +19,7 @@ class BookingRepositoryImpl implements BookingRepository {
 
   @override
   Future<Booking?> getActiveHold({required int tripId}) async {
-    final all = await getMyBookings(); // الأحدث أولًا
+    final all = await getMyBookings();
     for (final b in all) {
       if (b.tripId == tripId && b.effectiveStatus == BookingStatus.pending) {
         return b;
@@ -48,18 +48,22 @@ class BookingRepositoryImpl implements BookingRepository {
   @override
   Future<PaymentSession> startPayment(int bookingId) async {
     final session = await remote.startPayment(bookingId);
-    // نحفظ رابط الجلسة لإعادة عرض التذكرة لاحقًا
     await _update(bookingId, (b) => b.copyWith(paymentUrl: session.checkoutUrl));
     return session;
   }
 
   @override
-  Future<void> markPaid(int bookingId) =>
-      _update(bookingId, (b) => b.copyWith(status: BookingStatus.confirmed));
+  Future<Booking?> syncBookingStatus(int bookingId) async {
+    final serverStatus = await remote.fetchBookingStatus(bookingId);
+    if (serverStatus != null) {
+      await _update(bookingId, (b) => b.copyWith(status: serverStatus));
+    }
+    return getBooking(bookingId);
+  }
 
   @override
   Future<void> cancelBooking(int bookingId) async {
-    await remote.cancelBooking(bookingId); // إن فشل لا نغيّر الحالة محليًا
+    await remote.cancelBooking(bookingId);
     await _update(
       bookingId,
       (b) => b.copyWith(status: BookingStatus.cancelled),
