@@ -1,12 +1,21 @@
 import 'package:wijha_app/core/network/api_client.dart';
 import 'package:wijha_app/core/network/api_endpoints.dart';
 import 'package:wijha_app/core/network/api_exception.dart';
+import '../models/auth_user_model.dart';
+
+/// نتيجة دخول ناجح: الـ Token والمستخدم (إن أرسله الباك)
+class AuthResult {
+  final String token;
+  final AuthUserModel? user;
+  const AuthResult(this.token, this.user);
+}
 
 class AuthRemoteDataSource {
   final ApiClient client;
   AuthRemoteDataSource(this.client);
 
-  Future<String> login(String email, String password) async {
+  // { success, data: { user: { id, name, email, role }, token } }
+  Future<AuthResult> login(String email, String password) async {
     final json = await client.post(
       ApiEndpoints.login,
       body: {'email': email, 'password': password},
@@ -16,7 +25,10 @@ class AuthRemoteDataSource {
     if (token == null) {
       throw const UnknownException('لم يصل رمز الدخول من الخادم');
     }
-    return token.toString();
+    return AuthResult(
+      token.toString(),
+      AuthUserModel.tryFromJson(data is Map ? data['user'] : null),
+    );
   }
 
   Future<void> logout() async {
@@ -27,7 +39,7 @@ class AuthRemoteDataSource {
   }
 
   Future<void> forgotPassword(String email) async {
-      final json = await client.post(
+    final json = await client.post(
       ApiEndpoints.forgotPassword,
       body: {'email': email},
     );
@@ -36,7 +48,8 @@ class AuthRemoteDataSource {
     }
   }
 
-  Future<String?> register({
+  // يرجع null إن لم يرسل الباك Token (التسجيل بلا دخول تلقائي)
+  Future<AuthResult?> register({
     required String name,
     required String email,
     required String password,
@@ -56,6 +69,10 @@ class AuthRemoteDataSource {
     }
     final data = json['data'];
     final token = (data is Map ? data['token'] : null) ?? json['token'];
-    return token?.toString();
+    if (token == null) return null;
+    return AuthResult(
+      token.toString(),
+      AuthUserModel.tryFromJson(data is Map ? data['user'] : null),
+    );
   }
 }

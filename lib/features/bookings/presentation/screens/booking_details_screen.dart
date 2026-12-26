@@ -12,6 +12,7 @@ import '../../domain/entities/payment_session.dart';
 import '../../domain/repositories/booking_repository.dart';
 import '../cubit/booking_details_cubit.dart';
 import 'payment_success_screen.dart';
+import 'ticket_screen.dart';
 
 enum _LeaveChoice { cancelBooking, leave, stay }
 
@@ -117,6 +118,12 @@ class BookingDetailsScreen extends StatelessWidget {
             backgroundColor: AppColors.error,
           ),
         );
+    } else if (state.message != null &&
+        state.flow == BookingFlow.awaitingPayment) {
+      // رسالة هادئة (مثل: لم يصل التأكيد بعد)، وليست خطأ
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(state.message!)));
     }
   }
 
@@ -335,9 +342,7 @@ class BookingDetailsScreen extends StatelessWidget {
   }
 
   Widget _payButton(BuildContext context, BookingDetailsState state) {
-    final isLoading =
-        state.flow == BookingFlow.startingPayment ||
-        state.flow == BookingFlow.verifyingPayment;
+    final isLoading = state.flow == BookingFlow.startingPayment;
 
     return SizedBox(
       width: double.infinity,
@@ -367,9 +372,7 @@ class BookingDetailsScreen extends StatelessWidget {
                 color: state.canPay ? Colors.white : Colors.grey.shade600,
               ),
         label: Text(
-          state.flow == BookingFlow.verifyingPayment
-              ? 'جارٍ التحقق من الدفع...'
-              : 'ادفع الآن عبر المتصفح',
+          'ادفع الآن عبر المتصفح',
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
@@ -381,7 +384,6 @@ class BookingDetailsScreen extends StatelessWidget {
   }
 
   Widget _cancelButton(BuildContext context, BookingDetailsState state) {
-    final paid = state.flow == BookingFlow.confirmed;
     return SizedBox(
       width: double.infinity,
       height: 48,
@@ -395,7 +397,7 @@ class BookingDetailsScreen extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
           ),
         ),
-        onPressed: state.canCancel ? () => _confirmCancel(context, paid) : null,
+        onPressed: state.canCancel ? () => _confirmCancel(context, false) : null,
         child: state.flow == BookingFlow.cancelling
             ? const SizedBox(
                 width: 20,
@@ -416,8 +418,10 @@ class BookingDetailsScreen extends StatelessWidget {
   List<Widget> _bottomSection(BuildContext context, BookingDetailsState state) {
     switch (state.flow) {
       case BookingFlow.confirmed:
+        final hasTicketCode =
+            (state.booking.ticketCode ?? '').trim().isNotEmpty;
         return [
-          if (state.booking.paymentUrl != null) ...[
+          if (hasTicketCode) ...[
             SizedBox(
               width: double.infinity,
               height: 52,
@@ -428,7 +432,14 @@ class BookingDetailsScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                   ),
                 ),
-                onPressed: () => _openUrl(context, state.booking.paymentUrl),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => TicketScreen(booking: state.booking),
+                    ),
+                  );
+                },
                 icon: const Icon(Icons.qr_code_2, color: Colors.white),
                 label: const Text(
                   'عرض التذكرة (QR)',
@@ -442,7 +453,12 @@ class BookingDetailsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
-          _cancelButton(context, state),
+          // الباك لا يسمح بإلغاء الحجز المدفوع من هذه النقطة
+          const Text(
+            'إلغاء الحجز المدفوع غير متاح من التطبيق حاليًا.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
         ];
       case BookingFlow.expired:
         return [
@@ -481,10 +497,21 @@ class BookingDetailsScreen extends StatelessWidget {
             onPressed: () => Navigator.pop(context, true),
           ),
         ];
-      case BookingFlow.active:
-      case BookingFlow.startingPayment:
       case BookingFlow.awaitingPayment:
       case BookingFlow.verifyingPayment:
+        // الدفع بدأ في المتصفح: نعرض بطاقة الانتظار مع زر التحقق من الباك
+        return [
+          _AwaitingPaymentCard(
+            isChecking: state.flow == BookingFlow.verifyingPayment,
+            onCheck: () =>
+                context.read<BookingDetailsCubit>().verifyPaymentOnServer(),
+            onReopen: () => _openUrl(context, state.booking.paymentUrl),
+          ),
+          const SizedBox(height: 12),
+          _cancelButton(context, state),
+        ];
+      case BookingFlow.active:
+      case BookingFlow.startingPayment:
       case BookingFlow.failure:
       case BookingFlow.cancelling:
         return [
@@ -493,6 +520,111 @@ class BookingDetailsScreen extends StatelessWidget {
           _cancelButton(context, state),
         ];
     }
+  }
+}
+
+// بطاقة "بانتظار إتمام الدفع في المتصفح": التحقق يتم من الباك وليس من جواب المستخدمة
+class _AwaitingPaymentCard extends StatelessWidget {
+  final bool isChecking;
+  final VoidCallback onCheck;
+  final VoidCallback onReopen;
+
+  const _AwaitingPaymentCard({
+    required this.isChecking,
+    required this.onCheck,
+    required this.onReopen,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.primaryBlue.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.hourglass_top_rounded, color: AppColors.primaryBlue),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'بانتظار إتمام الدفع في المتصفح',
+                  style: TextStyle(
+                    color: AppColors.primaryBlue,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'أكّدي الدفع في صفحة المتصفح ثم عودي إلى التطبيق، وسيتحقق من '
+            'الدفع تلقائيًا من الخادم. وإن لم تظهر التذكرة، اضغطي «تحقق من الدفع».',
+            style: TextStyle(color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 48,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.successGreen,
+                disabledBackgroundColor: AppColors.successGreen.withValues(
+                  alpha: 0.6,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: isChecking ? null : onCheck,
+              child: isChecking
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Colors.white,
+                          ),
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          'جارٍ التحقق من الدفع...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    )
+                  : const Text(
+                      'تحقق من الدفع',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: isChecking ? null : onReopen,
+            icon: const Icon(Icons.open_in_browser, size: 18),
+            label: const Text('فتح صفحة الدفع مرة أخرى'),
+          ),
+        ],
+      ),
+    );
   }
 }
 

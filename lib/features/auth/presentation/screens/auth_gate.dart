@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/di/injection.dart';
 import 'package:wijha_app/core/session/session_manager.dart';
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
+import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart';
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
 import 'welcome_screen.dart';
 
 /// أول شاشة يفتحها التطبيق: تتحقق هل هناك جلسة محفوظة.
-/// نعم ← قائمة الرحلات مباشرة. لا ← شاشة الترحيب.
+/// لا ← الترحيب. نعم ← الشاشة الرئيسية بحسب الدور (راكب: الرحلات، سائق: لوحة السائق).
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
@@ -15,22 +16,30 @@ class AuthGate extends StatefulWidget {
 }
 
 class _AuthGateState extends State<AuthGate> {
-  // نفحص مرة واحدة فقط، وليس عند كل إعادة بناء
-  late final Future<bool> _check = sl<SessionManager>()
-      .hasSession()
-      .catchError((_) => false);
+  // نحدد الوجهة مرة واحدة فقط، وليس عند كل إعادة بناء
+  late final Future<Widget> _destination = _resolve();
+
+  Future<Widget> _resolve() async {
+    try {
+      if (!await sl<SessionManager>().hasSession()) {
+        return const WelcomeScreen();
+      }
+      final user = await sl<AuthRepository>().getCurrentUser();
+      return homeScreenFor(user);
+    } catch (_) {
+      return const WelcomeScreen();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<bool>(
-      future: _check,
+    return FutureBuilder<Widget>(
+      future: _destination,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const _Splash();
         }
-        return snapshot.data == true
-            ? const TripsScreen()
-            : const WelcomeScreen();
+        return snapshot.data ?? const WelcomeScreen();
       },
     );
   }

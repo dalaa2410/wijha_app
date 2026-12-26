@@ -20,7 +20,12 @@ import 'package:wijha_app/features/bookings/domain/repositories/booking_reposito
 import 'package:wijha_app/features/trips/data/datasources/trip_data_source.dart';
 import 'package:wijha_app/features/trips/data/repositories/trip_repository_impl.dart';
 import 'package:wijha_app/features/trips/domain/repositories/trip_repository.dart';
-
+import 'package:wijha_app/features/staff/data/datasources/staff_remote_data_source.dart';
+import 'package:wijha_app/features/staff/data/repositories/staff_repository_impl.dart';
+import 'package:wijha_app/features/staff/domain/repositories/staff_repository.dart';
+import 'package:wijha_app/features/profile/data/datasources/profile_remote_data_source.dart';
+import 'package:wijha_app/features/profile/data/repositories/profile_repository_impl.dart';
+import 'package:wijha_app/features/profile/domain/repositories/profile_repository.dart';
 /// مفتاح واحد لوضع العرض الاحتياطي:
 /// true  = الرحلات والمقاعد والدفع من بيانات تجريبية (بلا باك). الدخول يبقى حقيقيًا
 /// false = كل شيء من الباك الحقيقي
@@ -95,4 +100,18 @@ void setupDependencies() {
         : BookingApiDataSource(sl<ApiClient>());
     return BookingRepositoryImpl(remote, sl<BookingLocalDataSource>());
   });
+
+// ----- مسار السائق (staff): من الباك دائمًا (لا يوجد وضع تجريبي) -----
+  sl.registerLazySingleton<StaffRepository>(
+    () => StaffRepositoryImpl(StaffRemoteDataSource(sl<ApiClient>())),
+  );
+
+// ----- الملف الشخصي (profile) -----
+  sl.registerLazySingleton<ProfileRepository>(
+    () => ProfileRepositoryImpl(
+      ProfileRemoteDataSource(sl<ApiClient>()),
+      sl<TokenStorage>(),
+      staffRepository: sl<StaffRepository>(),
+    ),
+  );
 }

@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/utils/date_formatter.dart';
 import 'package:wijha_app/core/utils/price_formatter.dart';
-import 'package:wijha_app/core/utils/url_opener.dart';
 import '../../domain/entities/payment_receipt.dart';
+import 'ticket_screen.dart';
 
 /// شاشة تظهر تلقائيًا عند اكتمال الدفع: علامة نجاح متحركة وإيصال بالتفاصيل،
 /// مع زر لعرض التذكرة (QR).
@@ -11,15 +11,13 @@ class PaymentSuccessScreen extends StatelessWidget {
   final PaymentReceipt receipt;
   const PaymentSuccessScreen({super.key, required this.receipt});
 
-  Future<void> _showTicket(BuildContext context) async {
-    final url = receipt.booking.paymentUrl;
-    if (url == null) return;
-    final ok = await openExternalUrl(url);
-    if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تعذّر فتح المتصفح')),
-      );
-    }
+  void _showTicket(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TicketScreen(booking: receipt.booking),
+      ),
+    );
   }
 
   @override
@@ -130,8 +128,8 @@ class PaymentSuccessScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  if (b.paymentUrl != null)
-                    SizedBox(
+                  if ((b.ticketCode ?? '').isNotEmpty)
+                  SizedBox(
                       width: double.infinity,
                       height: 52,
                       child: ElevatedButton.icon(

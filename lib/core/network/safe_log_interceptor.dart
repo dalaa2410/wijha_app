@@ -4,8 +4,11 @@ import 'package:flutter/foundation.dart';
 /// يطبع الطلبات والردود في سجل التشغيل (للتطوير فقط)،
 /// لكنه لا يطبع أجسام مسارات /auth/ لأنها تحوي كلمة المرور والـ Token.
 class SafeLogInterceptor extends Interceptor {
-  bool _isSensitive(RequestOptions o) => o.path.contains('/auth/');
-
+  // مسارات فيها كلمات مرور أو رموز تذاكر أو بريد ركاب: لا نطبع أجسامها
+  bool _isSensitive(RequestOptions o) =>
+      o.path.contains('/auth/') ||
+      o.path.contains('/staff/') ||
+      o.path.contains('/bookings');
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     debugPrint('--> ${options.method} ${options.uri}');

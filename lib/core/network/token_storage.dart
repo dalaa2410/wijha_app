@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class TokenStorage {
   final _storage = const FlutterSecureStorage();
   static const _key = 'auth_token';
+  static const _userKey = 'auth_user';
 
   Future<String?> read() async {
     try {
@@ -28,12 +29,35 @@ class TokenStorage {
     }
   }
 
+  // بيانات المستخدم (JSON نصي): الاسم والبريد والدور
+  Future<String?> readUserJson() async {
+    try {
+      return await _storage.read(key: _userKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveUserJson(String json) async {
+    try {
+      await _storage.write(key: _userKey, value: json);
+    } catch (_) {}
+  }
+
+  Future<void> clearUser() async {
+    try {
+      await _storage.delete(key: _userKey);
+    } catch (_) {}
+  }
+
+  // يمسح الـ Token وبيانات المستخدم معًا (تسجيل الخروج أو انتهاء الجلسة)
   Future<void> clear() async {
     try {
       await _storage.delete(key: _key);
     } catch (e) {
       if (kDebugMode) debugPrint('TokenStorage.clear failed: $e');
     }
+    await clearUser();
   }
 
   Future<void> _wipe() async {

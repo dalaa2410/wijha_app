@@ -5,18 +5,32 @@ class ApiClient {
   final Dio _dio;
   ApiClient(this._dio);
 
-  Future<Map<String, dynamic>> get(
+  Future<dynamic> get(
     String path, {
     Map<String, dynamic>? query,
   }) => _send(() => _dio.get(path, queryParameters: query));
 
-  Future<Map<String, dynamic>> post(String path, {Object? body}) =>
+  Future<dynamic> post(String path, {Object? body}) =>
       _send(() => _dio.post(path, data: body));
 
-  Future<Map<String, dynamic>> delete(String path, {Object? body}) =>
+  Future<dynamic> postMultipart(
+    String path, {
+    required FormData formData,
+  }) => _send(
+    () => _dio.post(
+      path,
+      data: formData,
+      options: Options(contentType: 'multipart/form-data'),
+    ),
+  );
+
+  Future<dynamic> put(String path, {Object? body}) =>
+      _send(() => _dio.put(path, data: body));
+
+  Future<dynamic> delete(String path, {Object? body}) =>
       _send(() => _dio.delete(path, data: body));
 
-  Future<Map<String, dynamic>> _send(
+  Future<dynamic> _send(
     Future<Response<dynamic>> Function() request,
   ) async {
     try {

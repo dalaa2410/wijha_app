@@ -7,7 +7,9 @@ import 'package:wijha_app/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:wijha_app/features/auth/presentation/screens/register_screen.dart'; // <-- تم الاستيراد هنا
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
+import 'package:wijha_app/features/auth/presentation/screens/auth_gate.dart';
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
+
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -43,12 +45,8 @@ class _LoginScreenState extends State<LoginScreen> {
       child: BlocConsumer<LoginCubit, RequestState>(
         listener: (context, state) {
           if (state.status == RequestStatus.success) {
-            // الانتقال إلى شاشة الرحلات كأول صفحة بعد تسجيل الدخول
-            Navigator.pushAndRemoveUntil(
-              context,
-              MaterialPageRoute(builder: (_) => const TripsScreen()),
-              (route) => false,
-            );
+                        // الانتقال إلى الشاشة الرئيسية بحسب الدور (راكب أو سائق)
+            openHomeAfterAuth(context);
           } else if (state.status == RequestStatus.failure) {
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()

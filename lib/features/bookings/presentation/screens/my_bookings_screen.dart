@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/di/injection.dart';
 import 'package:wijha_app/core/widgets/app_bottom_nav.dart';
+import 'package:wijha_app/features/account/presentation/screens/account_screen.dart';
 import '../../domain/entities/booking.dart';
 import '../../domain/repositories/booking_repository.dart';
 import '../cubit/my_bookings_cubit.dart';
@@ -112,9 +113,10 @@ class _MyBookingsView extends StatelessWidget {
               // العودة إلى الشاشة الأولى (الرحلات)
               Navigator.popUntil(context, (route) => route.isFirst);
             } else if (i == 2) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(const SnackBar(content: Text('قريبًا')));
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (_) => const AccountScreen()),
+              );
             }
           },
         ),

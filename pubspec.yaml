@@ -25,6 +25,9 @@ dependencies:
   get_it: ^9.3.0
   webview_flutter: ^4.13.1
   url_launcher: ^6.3.2
+  qr_flutter: ^4.1.0
+  mobile_scanner: 6.0.0
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:

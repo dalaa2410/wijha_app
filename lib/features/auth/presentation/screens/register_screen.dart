@@ -6,8 +6,7 @@ import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart
 import 'package:wijha_app/features/auth/presentation/cubit/register_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/login_screen.dart';
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
-
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
 
@@ -59,11 +58,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
             );
             if (state.autoLoggedIn) {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const TripsScreen()),
-                (route) => false,
-              );
+                openHomeAfterAuth(context);
             } else {
               Navigator.pushReplacement(
                 context,

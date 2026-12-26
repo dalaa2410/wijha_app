@@ -1,10 +1,13 @@
 import 'package:wijha_app/core/network/api_client.dart';
 import 'package:wijha_app/core/network/api_endpoints.dart';
-import 'package:wijha_app/core/network/api_exception.dart';
 import '../../domain/entities/booking.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../models/booking_model.dart';
 import '../models/payment_session_model.dart';
 
 abstract class BookingRemoteDataSource {
+  Future<List<BookingModel>> fetchMyBookings();
   Future<PaymentSessionModel> startPayment(int bookingId);
   Future<void> cancelBooking(int bookingId);
   Future<BookingStatus?> fetchBookingStatus(int bookingId);
@@ -14,6 +17,34 @@ class BookingApiDataSource implements BookingRemoteDataSource {
   final ApiClient client;
   BookingApiDataSource(this.client);
 
+  // GET /bookings: نمر على كل الصفحات (الباك يرسل 15 حجزًا في الصفحة)
+  @override
+  Future<List<BookingModel>> fetchMyBookings() async {
+    final result = <BookingModel>[];
+    var page = 1;
+    var lastPage = 1;
+    do {
+      final json = await client.get(
+        ApiEndpoints.bookings,
+        query: {'page': page},
+      );
+      final raw = json['data'];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is! Map<String, dynamic>) continue;
+          try {
+            result.add(BookingModel.fromApi(item));
+          } catch (_) {
+            // نتجاهل أي سجل تالف بدل أن تنهار القائمة كلها
+          }
+        }
+      }
+      final meta = json['meta'];
+      lastPage = meta is Map ? (asInt(meta['last_page']) ?? 1) : 1;
+      page++;
+    } while (page <= lastPage && page <= 10); // سقف 10 صفحات للأمان
+    return result;
+  }
   @override
   Future<PaymentSessionModel> startPayment(int bookingId) async {
     final json = await client.post(ApiEndpoints.payBooking(bookingId));
@@ -51,6 +82,7 @@ class BookingApiDataSource implements BookingRemoteDataSource {
 
 class BookingMockDataSource implements BookingRemoteDataSource {
   @override
+  Future<List<BookingModel>> fetchMyBookings() async => const [];  @override
   Future<PaymentSessionModel> startPayment(int bookingId) async {
     await Future.delayed(const Duration(milliseconds: 500));
     return const PaymentSessionModel(

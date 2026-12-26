@@ -148,7 +148,9 @@ import 'package:wijha_app/features/bookings/domain/repositories/booking_reposito
 import 'package:wijha_app/features/trips/data/datasources/trip_data_source.dart';
 import 'package:wijha_app/features/trips/data/repositories/trip_repository_impl.dart';
 import 'package:wijha_app/features/trips/domain/repositories/trip_repository.dart';
-
+import 'package:wijha_app/features/staff/data/datasources/staff_remote_data_source.dart';
+import 'package:wijha_app/features/staff/data/repositories/staff_repository_impl.dart';
+import 'package:wijha_app/features/staff/domain/repositories/staff_repository.dart';
 /// مفتاح واحد لوضع العرض الاحتياطي:
 /// true  = الرحلات والمقاعد والدفع من بيانات تجريبية (بلا باك). الدخول يبقى حقيقيًا
 /// false = كل شيء من الباك الحقيقي
@@ -223,6 +225,12 @@ void setupDependencies() {
         : BookingApiDataSource(sl<ApiClient>());
     return BookingRepositoryImpl(remote, sl<BookingLocalDataSource>());
   });
+
+  // ----- مسار السائق (staff): من الباك دائمًا (لا يوجد وضع تجريبي) -----
+  sl.registerLazySingleton<StaffRepository>(
+    () => StaffRepositoryImpl(StaffRemoteDataSource(sl<ApiClient>())),
+  );
+
 }
 
 
@@ -315,11 +323,23 @@ class ApiEndpoints {
   static String tripSeats(int tripId) => '/trips/$tripId/seats';
   static const reserve = '/bookings/reserve';
 
+  // قائمة حجوزاتي (API 10): {{base_url}}/bookings
+  static const bookings = '/bookings';
   // إلغاء الحجز (API 8): {{base_url}}/bookings/{{booking_id}}
   static String cancelBooking(int bookingId) => '/bookings/$bookingId';
 
   // بدء الدفع (API 10): {{base_url}}/bookings/{{booking_id}}/pay
   static String payBooking(int bookingId) => '/bookings/$bookingId/pay';
+
+  // ───────── مسار السائق (staff) ─────────
+  // رحلات السائق
+  static const staffTrips = '/staff/trips';
+
+  // مانيفست رحلة: ركابها وحالة صعود كل منهم
+  static String staffManifest(int tripId) => '/staff/trips/$tripId/manifest';
+
+  // التحقق من تذكرة (مسح QR): POST
+  static const staffVerifyTicket = '/staff/tickets/verify';
 }
 
 
@@ -413,8 +433,11 @@ import 'package:flutter/foundation.dart';
 /// يطبع الطلبات والردود في سجل التشغيل (للتطوير فقط)،
 /// لكنه لا يطبع أجسام مسارات /auth/ لأنها تحوي كلمة المرور والـ Token.
 class SafeLogInterceptor extends Interceptor {
-  bool _isSensitive(RequestOptions o) => o.path.contains('/auth/');
-
+  // مسارات فيها كلمات مرور أو رموز تذاكر أو بريد ركاب: لا نطبع أجسامها
+  bool _isSensitive(RequestOptions o) =>
+      o.path.contains('/auth/') ||
+      o.path.contains('/staff/') ||
+      o.path.contains('/bookings');
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     debugPrint('--> ${options.method} ${options.uri}');
@@ -459,6 +482,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class TokenStorage {
   final _storage = const FlutterSecureStorage();
   static const _key = 'auth_token';
+  static const _userKey = 'auth_user';
 
   Future<String?> read() async {
     try {
@@ -483,12 +507,35 @@ class TokenStorage {
     }
   }
 
+  // بيانات المستخدم (JSON نصي): الاسم والبريد والدور
+  Future<String?> readUserJson() async {
+    try {
+      return await _storage.read(key: _userKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveUserJson(String json) async {
+    try {
+      await _storage.write(key: _userKey, value: json);
+    } catch (_) {}
+  }
+
+  Future<void> clearUser() async {
+    try {
+      await _storage.delete(key: _userKey);
+    } catch (_) {}
+  }
+
+  // يمسح الـ Token وبيانات المستخدم معًا (تسجيل الخروج أو انتهاء الجلسة)
   Future<void> clear() async {
     try {
       await _storage.delete(key: _key);
     } catch (e) {
       if (kDebugMode) debugPrint('TokenStorage.clear failed: $e');
     }
+    await clearUser();
   }
 
   Future<void> _wipe() async {
@@ -748,15 +795,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/core/session/session_manager.dart';
 import 'package:wijha_app/core/widgets/app_bottom_nav.dart';
+import 'package:wijha_app/features/auth/domain/entities/auth_user.dart';
 import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/logout_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:wijha_app/features/bookings/presentation/screens/my_bookings_screen.dart';
 
-class AccountScreen extends StatelessWidget {
-  const AccountScreen({super.key});
+/// شاشة الحساب: الاسم والبريد وتسجيل الخروج.
+/// showNav = false للسائق (لا يحتاج شريط الراكب السفلي).
+class AccountScreen extends StatefulWidget {
+  final bool showNav;
+  const AccountScreen({super.key, this.showNav = true});
+
+  @override
+  State<AccountScreen> createState() => _AccountScreenState();
+}
+
+class _AccountScreenState extends State<AccountScreen> {
+  late final Future<AuthUser?> _user = sl<AuthRepository>().getCurrentUser();
 
   Future<void> _confirmLogout(BuildContext context) async {
     final cubit = context.read<LogoutCubit>();
@@ -788,7 +847,7 @@ class AccountScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (_) => LogoutCubit(sl<AuthRepository>()),
+      create: (_) => LogoutCubit(sl<AuthRepository>(), sl<SessionManager>()),
       child: BlocConsumer<LogoutCubit, RequestState>(
         listener: (context, state) {
           if (state.status == RequestStatus.success) {
@@ -817,6 +876,7 @@ class AccountScreen extends StatelessWidget {
               padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
+                  _UserCard(future: _user),
                   const Spacer(),
                   SizedBox(
                     width: double.infinity,
@@ -849,22 +909,113 @@ class AccountScreen extends StatelessWidget {
                 ],
               ),
             ),
-            bottomNavigationBar: AppBottomNav(
-              currentIndex: 2,
-              onSelect: (i) {
-                if (i == 0) {
-                  Navigator.popUntil(context, (route) => route.isFirst);
-                } else if (i == 1) {
-                  Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(builder: (_) => const MyBookingsScreen()),
-                  );
-                }
-              },
-            ),
+            bottomNavigationBar: widget.showNav
+                ? AppBottomNav(
+                    currentIndex: 2,
+                    onSelect: (i) {
+                      if (isLoading) return;
+                      if (i == 0) {
+                        Navigator.popUntil(context, (route) => route.isFirst);
+                      } else if (i == 1) {
+                        Navigator.pushReplacement(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const MyBookingsScreen(),
+                          ),
+                        );
+                      }
+                    },
+                  )
+                : null,
           );
         },
       ),
+    );
+  }
+}
+
+// بطاقة المستخدم: الاسم والبريد (تُخفى التفاصيل إن لم يوجد مستخدم محفوظ)
+class _UserCard extends StatelessWidget {
+  final Future<AuthUser?> future;
+  const _UserCard({required this.future});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<AuthUser?>(
+      future: future,
+      builder: (context, snapshot) {
+        final user = snapshot.data;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Colors.grey.shade200),
+          ),
+          child: Column(
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: AppColors.primaryBlue.withValues(alpha: 0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.person,
+                  size: 38,
+                  color: AppColors.primaryBlue,
+                ),
+              ),
+              if (user != null) ...[
+                const SizedBox(height: 12),
+                if (user.name.isNotEmpty)
+                  Text(
+                    user.name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryNavy,
+                    ),
+                  ),
+                if (user.email.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    user.email,
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+                if (user.isStaff) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryBlue.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Text(
+                      'سائق',
+                      style: TextStyle(
+                        color: AppColors.primaryBlue,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -874,12 +1025,21 @@ class AccountScreen extends StatelessWidget {
 import 'package:wijha_app/core/network/api_client.dart';
 import 'package:wijha_app/core/network/api_endpoints.dart';
 import 'package:wijha_app/core/network/api_exception.dart';
+import '../models/auth_user_model.dart';
+
+/// نتيجة دخول ناجح: الـ Token والمستخدم (إن أرسله الباك)
+class AuthResult {
+  final String token;
+  final AuthUserModel? user;
+  const AuthResult(this.token, this.user);
+}
 
 class AuthRemoteDataSource {
   final ApiClient client;
   AuthRemoteDataSource(this.client);
 
-  Future<String> login(String email, String password) async {
+  // { success, data: { user: { id, name, email, role }, token } }
+  Future<AuthResult> login(String email, String password) async {
     final json = await client.post(
       ApiEndpoints.login,
       body: {'email': email, 'password': password},
@@ -889,7 +1049,10 @@ class AuthRemoteDataSource {
     if (token == null) {
       throw const UnknownException('لم يصل رمز الدخول من الخادم');
     }
-    return token.toString();
+    return AuthResult(
+      token.toString(),
+      AuthUserModel.tryFromJson(data is Map ? data['user'] : null),
+    );
   }
 
   Future<void> logout() async {
@@ -900,7 +1063,7 @@ class AuthRemoteDataSource {
   }
 
   Future<void> forgotPassword(String email) async {
-      final json = await client.post(
+    final json = await client.post(
       ApiEndpoints.forgotPassword,
       body: {'email': email},
     );
@@ -909,7 +1072,8 @@ class AuthRemoteDataSource {
     }
   }
 
-  Future<String?> register({
+  // يرجع null إن لم يرسل الباك Token (التسجيل بلا دخول تلقائي)
+  Future<AuthResult?> register({
     required String name,
     required String email,
     required String password,
@@ -929,7 +1093,11 @@ class AuthRemoteDataSource {
     }
     final data = json['data'];
     final token = (data is Map ? data['token'] : null) ?? json['token'];
-    return token?.toString();
+    if (token == null) return null;
+    return AuthResult(
+      token.toString(),
+      AuthUserModel.tryFromJson(data is Map ? data['user'] : null),
+    );
   }
 }
 
@@ -1005,6 +1173,46 @@ class SeatRemoteDataSource implements SeatDataSource {
   }
 }
 
+
+===== FILE: lib\features\auth\data\models\auth_user_model.dart =====
+
+import 'dart:convert';
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../../domain/entities/auth_user.dart';
+
+class AuthUserModel extends AuthUser {
+  const AuthUserModel({
+    super.id,
+    required super.name,
+    required super.email,
+    required super.role,
+  });
+
+  // { id, name, email, role }
+  // غياب role أو أي قيمة غير معروفة يُعامل كراكب، حتى لا ينكسر مسار الراكب
+  static AuthUserModel? tryFromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final role = raw['role']?.toString().trim().toLowerCase();
+    return AuthUserModel(
+      id: asInt(raw['id']),
+      name: raw['name']?.toString() ?? '',
+      email: raw['email']?.toString() ?? '',
+      role: (role == null || role.isEmpty) ? 'passenger' : role,
+    );
+  }
+
+  String toJsonString() =>
+      jsonEncode({'id': id, 'name': name, 'email': email, 'role': role});
+
+  static AuthUserModel? tryFromJsonString(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return tryFromJson(jsonDecode(raw));
+    } catch (_) {
+      return null; // بيانات تالفة: كأن لا مستخدم محفوظ
+    }
+  }
+}
 
 ===== FILE: lib\features\auth\data\models\reservation_model.dart =====
 
@@ -1135,8 +1343,10 @@ class SeatModel extends Seat {
 ===== FILE: lib\features\auth\data\repositories\auth_repository_impl.dart =====
 
 import 'package:wijha_app/core/network/token_storage.dart';
+import '../../domain/entities/auth_user.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../datasources/auth_remote_data_source.dart';
+import '../models/auth_user_model.dart';
 
 class AuthRepositoryImpl implements AuthRepository {
   final AuthRemoteDataSource remote;
@@ -1145,8 +1355,9 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<void> login(String email, String password) async {
-    final token = await remote.login(email, password);
-    await storage.save(token);
+    final result = await remote.login(email, password);
+    await storage.save(result.token);
+    await _saveUser(result.user);
   }
 
   @override
@@ -1155,7 +1366,7 @@ class AuthRepositoryImpl implements AuthRepository {
   @override
   Future<void> logout() async {
     try {
-      await remote.logout();
+      await remote.logout().timeout(const Duration(seconds: 5));
     } catch (_) {
       // نكمل مسح الجلسة المحلية حتى لو تعذّر الوصول للخادم
     } finally {
@@ -1170,17 +1381,29 @@ class AuthRepositoryImpl implements AuthRepository {
     required String password,
     required String passwordConfirmation,
   }) async {
-    final token = await remote.register(
+    final result = await remote.register(
       name: name,
       email: email,
       password: password,
       passwordConfirmation: passwordConfirmation,
     );
-    if (token != null && token.isNotEmpty) {
-      await storage.save(token);
-      return true;
+    if (result == null || result.token.isEmpty) return false;
+    await storage.save(result.token);
+    await _saveUser(result.user);
+    return true;
+  }
+
+  @override
+  Future<AuthUser?> getCurrentUser() async =>
+      AuthUserModel.tryFromJsonString(await storage.readUserJson());
+
+  // إن لم يرسل الباك مستخدمًا نمسح القديم، فلا يبقى دور قديم من حساب سابق
+  Future<void> _saveUser(AuthUserModel? user) async {
+    if (user == null) {
+      await storage.clearUser();
+      return;
     }
-    return false;
+    await storage.saveUserJson(user.toJsonString());
   }
 }
 
@@ -1208,6 +1431,30 @@ class SeatRepositoryImpl implements SeatRepository {
       dataSource.cancelBooking(bookingId);
 }
 
+
+===== FILE: lib\features\auth\domain\entities\auth_user.dart =====
+
+import 'package:equatable/equatable.dart';
+
+/// المستخدم المسجَّل: يأتي من data.user في رد الدخول
+class AuthUser extends Equatable {
+  final int? id;
+  final String name;
+  final String email;
+  final String role; // passenger أو staff
+
+  const AuthUser({
+    this.id,
+    required this.name,
+    required this.email,
+    required this.role,
+  });
+
+  bool get isStaff => role == 'staff';
+
+  @override
+  List<Object?> get props => [id, name, email, role];
+}
 
 ===== FILE: lib\features\auth\domain\entities\reservation.dart =====
 
@@ -1324,6 +1571,8 @@ enum SeatOwnership {
 
 ===== FILE: lib\features\auth\domain\repositories\auth_repository.dart =====
 
+import '../entities/auth_user.dart';
+
 abstract class AuthRepository {
   Future<void> login(String email, String password);
   Future<void> logout();
@@ -1334,6 +1583,9 @@ abstract class AuthRepository {
     required String password,
     required String passwordConfirmation,
   });
+
+  // المستخدم المحفوظ من آخر دخول (null إن لم يوجد، مثل جلسة قديمة)
+  Future<AuthUser?> getCurrentUser();
 }
 
 ===== FILE: lib\features\auth\domain\repositories\seat_repository.dart =====
@@ -1420,16 +1672,25 @@ class LoginCubit extends Cubit<RequestState> {
 ===== FILE: lib\features\auth\presentation\cubit\logout_cubit.dart =====
 
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/session/session_manager.dart';
 import '../../domain/repositories/auth_repository.dart';
 import 'request_state.dart';
 
 class LogoutCubit extends Cubit<RequestState> {
   final AuthRepository repository;
-  LogoutCubit(this.repository) : super(const RequestState());
+  final SessionManager session;
+  LogoutCubit(this.repository, this.session) : super(const RequestState());
 
   Future<void> logout() async {
+    if (state.status == RequestStatus.loading) return;
     emit(const RequestState(status: RequestStatus.loading));
-    await repository.logout();
+    try {
+      // 1) إبطال الـ Token في الباك (بأفضل جهد، لا يرمي خطأ)
+      await repository.logout();
+    } finally {
+      // 2) مسح الجلسة وكل بياناتها المحلية (الـ Token وحجوزاتي)
+      await session.clear();
+    }
     if (isClosed) return;
     emit(const RequestState(status: RequestStatus.success));
   }
@@ -1793,17 +2054,43 @@ class SeatSelectionCubit extends Cubit<SeatSelectionState> {
 }
 
 
+===== FILE: lib\features\auth\presentation\navigation\home_router.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/features/staff/presentation/screens/staff_trips_screen.dart';
+import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
+import '../../domain/entities/auth_user.dart';
+import '../../domain/repositories/auth_repository.dart';
+
+/// الشاشة الرئيسية بحسب الدور: staff إلى لوحة السائق، وغير ذلك إلى الرحلات (راكب)
+Widget homeScreenFor(AuthUser? user) =>
+    (user?.isStaff ?? false) ? const StaffTripsScreen() : const TripsScreen();
+
+/// بعد دخول أو تسجيل ناجح: نقرأ المستخدم المحفوظ وننتقل لشاشته الرئيسية
+Future<void> openHomeAfterAuth(BuildContext context) async {
+  final user = await sl<AuthRepository>().getCurrentUser();
+  if (!context.mounted) return;
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(builder: (_) => homeScreenFor(user)),
+    (route) => false,
+  );
+}
+
+
 ===== FILE: lib\features\auth\presentation\screens\auth_gate.dart =====
 
 import 'package:flutter/material.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/di/injection.dart';
 import 'package:wijha_app/core/session/session_manager.dart';
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
+import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart';
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
 import 'welcome_screen.dart';
 
 /// أول شاشة يفتحها التطبيق: تتحقق هل هناك جلسة محفوظة.
-/// نعم ← قائمة الرحلات مباشرة. لا ← شاشة الترحيب.
+/// لا ← الترحيب. نعم ← الشاشة الرئيسية بحسب الدور (راكب: الرحلات، سائق: لوحة السائق).
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
@@ -1812,22 +2099,30 @@ class AuthGate extends StatefulWidget {
 }
 
 class _AuthGateState extends State<AuthGate> {
-  // نفحص مرة واحدة فقط، وليس عند كل إعادة بناء
-  late final Future<bool> _check = sl<SessionManager>()
-      .hasSession()
-      .catchError((_) => false);
+  // نحدد الوجهة مرة واحدة فقط، وليس عند كل إعادة بناء
+  late final Future<Widget> _destination = _resolve();
+
+  Future<Widget> _resolve() async {
+    try {
+      if (!await sl<SessionManager>().hasSession()) {
+        return const WelcomeScreen();
+      }
+      final user = await sl<AuthRepository>().getCurrentUser();
+      return homeScreenFor(user);
+    } catch (_) {
+      return const WelcomeScreen();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<bool>(
-      future: _check,
+    return FutureBuilder<Widget>(
+      future: _destination,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const _Splash();
         }
-        return snapshot.data == true
-            ? const TripsScreen()
-            : const WelcomeScreen();
+        return snapshot.data ?? const WelcomeScreen();
       },
     );
   }
@@ -2303,7 +2598,9 @@ import 'package:wijha_app/features/auth/presentation/cubit/login_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:wijha_app/features/auth/presentation/screens/register_screen.dart'; // <-- تم الاستيراد هنا
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
+import 'package:wijha_app/features/auth/presentation/screens/auth_gate.dart';
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
+
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -2339,12 +2636,8 @@ class _LoginScreenState extends State<LoginScreen> {
       child: BlocConsumer<LoginCubit, RequestState>(
         listener: (context, state) {
           if (state.status == RequestStatus.success) {
-            // الانتقال إلى شاشة الرحلات كأول صفحة بعد تسجيل الدخول
-            Navigator.pushAndRemoveUntil(
-              context,
-              MaterialPageRoute(builder: (_) => const TripsScreen()),
-              (route) => false,
-            );
+                        // الانتقال إلى الشاشة الرئيسية بحسب الدور (راكب أو سائق)
+            openHomeAfterAuth(context);
           } else if (state.status == RequestStatus.failure) {
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()
@@ -2823,8 +3116,7 @@ import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart
 import 'package:wijha_app/features/auth/presentation/cubit/register_cubit.dart';
 import 'package:wijha_app/features/auth/presentation/cubit/request_state.dart';
 import 'package:wijha_app/features/auth/presentation/screens/login_screen.dart';
-import 'package:wijha_app/features/trips/presentation/screens/trips_screen.dart';
-
+import 'package:wijha_app/features/auth/presentation/navigation/home_router.dart';
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
 
@@ -2876,11 +3168,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
             );
             if (state.autoLoggedIn) {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const TripsScreen()),
-                (route) => false,
-              );
+                openHomeAfterAuth(context);
             } else {
               Navigator.pushReplacement(
                 context,
@@ -4039,11 +4327,14 @@ class BookingLocalDataSource {
 
 import 'package:wijha_app/core/network/api_client.dart';
 import 'package:wijha_app/core/network/api_endpoints.dart';
-import 'package:wijha_app/core/network/api_exception.dart';
 import '../../domain/entities/booking.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../models/booking_model.dart';
 import '../models/payment_session_model.dart';
 
 abstract class BookingRemoteDataSource {
+  Future<List<BookingModel>> fetchMyBookings();
   Future<PaymentSessionModel> startPayment(int bookingId);
   Future<void> cancelBooking(int bookingId);
   Future<BookingStatus?> fetchBookingStatus(int bookingId);
@@ -4053,6 +4344,34 @@ class BookingApiDataSource implements BookingRemoteDataSource {
   final ApiClient client;
   BookingApiDataSource(this.client);
 
+  // GET /bookings: نمر على كل الصفحات (الباك يرسل 15 حجزًا في الصفحة)
+  @override
+  Future<List<BookingModel>> fetchMyBookings() async {
+    final result = <BookingModel>[];
+    var page = 1;
+    var lastPage = 1;
+    do {
+      final json = await client.get(
+        ApiEndpoints.bookings,
+        query: {'page': page},
+      );
+      final raw = json['data'];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is! Map<String, dynamic>) continue;
+          try {
+            result.add(BookingModel.fromApi(item));
+          } catch (_) {
+            // نتجاهل أي سجل تالف بدل أن تنهار القائمة كلها
+          }
+        }
+      }
+      final meta = json['meta'];
+      lastPage = meta is Map ? (asInt(meta['last_page']) ?? 1) : 1;
+      page++;
+    } while (page <= lastPage && page <= 10); // سقف 10 صفحات للأمان
+    return result;
+  }
   @override
   Future<PaymentSessionModel> startPayment(int bookingId) async {
     final json = await client.post(ApiEndpoints.payBooking(bookingId));
@@ -4090,6 +4409,7 @@ class BookingApiDataSource implements BookingRemoteDataSource {
 
 class BookingMockDataSource implements BookingRemoteDataSource {
   @override
+  Future<List<BookingModel>> fetchMyBookings() async => const [];  @override
   Future<PaymentSessionModel> startPayment(int bookingId) async {
     await Future.delayed(const Duration(milliseconds: 500));
     return const PaymentSessionModel(
@@ -4342,11 +4662,28 @@ class BookingRepositoryImpl implements BookingRepository {
   final BookingLocalDataSource local;
   BookingRepositoryImpl(this.remote, this.local);
 
+    // الباك هو مصدر الحقيقة: نجلب حجوزاتك منه وندمجها مع النسخة المحفوظة على الجهاز.
+  // إن تعذّر الاتصال نعرض النسخة المحفوظة بدل أن تفرغ الشاشة.
   @override
   Future<List<Booking>> getMyBookings() async {
-    final all = await local.readAll();
-    all.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return all;
+    final cached = await local.readAll();
+
+    List<BookingModel> remoteList;
+    try {
+      remoteList = await remote.fetchMyBookings();
+    } catch (_) {
+      cached.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return cached;
+    }
+
+    final merged = _merge(cached, remoteList);
+    try {
+      await local.writeAll(merged);
+    } catch (_) {
+      // فشل الحفظ المحلي لا يمنع العرض
+    }
+    merged.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return merged;
   }
 
   @override
@@ -4364,6 +4701,22 @@ class BookingRepositoryImpl implements BookingRepository {
   Future<Booking?> getBooking(int bookingId) async {
     final all = await local.readAll();
     for (final b in all) {
+      if (b.id == bookingId) return b;
+    }
+    return null;
+  }
+
+    // بخلاف getMyBookings: لا نخفي فشل الاتصال، لأن المطلوب هنا حالة حقيقية
+  // من الباك (مثلًا للتحقق من الدفع)، وليس نسخة قديمة من الجهاز
+  @override
+  Future<Booking?> refreshBooking(int bookingId) async {
+    final cached = await local.readAll();
+    final remoteList = await remote.fetchMyBookings();
+    final merged = _merge(cached, remoteList);
+    try {
+      await local.writeAll(merged);
+    } catch (_) {}
+    for (final b in merged) {
       if (b.id == bookingId) return b;
     }
     return null;
@@ -4402,8 +4755,23 @@ class BookingRepositoryImpl implements BookingRepository {
     );
   }
 
-  Future<void> _update(int bookingId, Booking Function(Booking) change) async {
-    final all = await local.readAll();
+  // الباك يغلب عند تطابق الرقم. والباك لا يرسل رابط الدفع،
+  // فنُبقي الرابط المحفوظ عندنا (لعرض التذكرة لاحقًا) إن وُجد.
+  // ما كان محليًا فقط (مثل ملغى محليًا) يبقى كما هو.
+  List<BookingModel> _merge(
+    List<BookingModel> cached,
+    List<BookingModel> remoteList,
+  ) {
+    final byId = {for (final b in cached) b.id: b};
+    for (final r in remoteList) {
+      final oldUrl = byId[r.id]?.paymentUrl;
+      final fresh = oldUrl != null ? r.copyWith(paymentUrl: oldUrl) : r;
+      byId[r.id] = BookingModel.fromEntity(fresh);
+    }
+    return byId.values.toList();
+  }
+
+  Future<void> _update(int bookingId, Booking Function(Booking) change) async {    final all = await local.readAll();
     final updated = all
         .map((b) => b.id == bookingId ? BookingModel.fromEntity(change(b)) : b)
         .toList();
@@ -4580,6 +4948,9 @@ abstract class BookingRepository {
   Future<List<Booking>> getMyBookings();
   Future<Booking?> getActiveHold({required int tripId});
   Future<Booking?> getBooking(int bookingId);
+
+  // يسأل الباك عن حالة الحجز الآن (يرمي ApiException إن تعذّر الاتصال)
+  Future<Booking?> refreshBooking(int bookingId);
   Future<void> saveBooking(Booking booking);
   Future<PaymentSession> startPayment(int bookingId);
 
@@ -4601,16 +4972,16 @@ import '../../domain/entities/payment_session.dart';
 import '../../domain/repositories/booking_repository.dart';
 
 enum BookingFlow {
-  active,
-  startingPayment,
-  awaitingPayment,
-  verifyingPayment, // حالة التحقق الصامت من السيرفر عند العودة من المتصفح
-  confirmed,
-  expired,
-  conflict,
-  failure,
-  cancelling,
-  cancelled,
+  active, // حجز معلّق والمهلة جارية
+  startingPayment, // جارٍ طلب جلسة الدفع من الباك
+  awaitingPayment, // صفحة الدفع مفتوحة في المتصفح
+  verifyingPayment, // جارٍ سؤال الباك عن حالة الدفع
+  confirmed, // حجز مدفوع ومؤكد
+  expired, // انتهت المهلة
+  conflict, // تعارض (409) عند بدء الدفع
+  failure, // فشل مؤقت: يمكن المحاولة من جديد
+  cancelling, // جارٍ الإلغاء
+  cancelled, // تم الإلغاء
 }
 
 class BookingDetailsState extends Equatable {
@@ -4618,8 +4989,8 @@ class BookingDetailsState extends Equatable {
   final BookingFlow flow;
   final int secondsRemaining;
   final String? message;
-  final PaymentSession? session;
-  final PaymentReceipt? receipt;
+  final PaymentSession? session; // جلسة تنتظر فتح صفحة الدفع (مرة واحدة)
+  final PaymentReceipt? receipt; // إيصال يعرض شاشة النجاح (مرة واحدة)
 
   const BookingDetailsState({
     required this.booking,
@@ -4630,17 +5001,19 @@ class BookingDetailsState extends Equatable {
     this.receipt,
   });
 
+  // الدفع: والحجز المؤقت قائم (يتعطل عند الانتهاء والتعارض والإلغاء)
   bool get canPay =>
       flow == BookingFlow.active ||
       flow == BookingFlow.awaitingPayment ||
       flow == BookingFlow.failure;
 
+  // الإلغاء: للحجز المعلّق فقط (الباك يرفض إلغاء الحجز المؤكد المدفوع)
   bool get canCancel =>
       flow == BookingFlow.active ||
       flow == BookingFlow.awaitingPayment ||
-      flow == BookingFlow.failure ||
-      flow == BookingFlow.confirmed;
+      flow == BookingFlow.failure;
 
+  // طلب قيد التنفيذ: نمنع الخروج والضغط
   bool get isBusy =>
       flow == BookingFlow.startingPayment ||
       flow == BookingFlow.verifyingPayment ||
@@ -4668,13 +5041,21 @@ class BookingDetailsState extends Equatable {
   }
 
   @override
-  List<Object?> get props => [booking, flow, secondsRemaining, message, session, receipt];
+  List<Object?> get props => [
+    booking,
+    flow,
+    secondsRemaining,
+    message,
+    session,
+    receipt,
+  ];
 }
 
 class BookingDetailsCubit extends Cubit<BookingDetailsState> {
   final BookingRepository repository;
   Timer? _timer;
-  PaymentSession? _lastSession;
+  PaymentSession? _lastSession; // آخر جلسة دفع (للإيصال)
+  bool _verifying = false; // يمنع تشغيل تحققين معًا
 
   BookingDetailsCubit({required this.repository, required Booking booking})
     : super(
@@ -4699,12 +5080,14 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
 
   bool get _deadlinePassed => state.booking.isHoldExpired;
 
+  // العدّاد يعمل فقط للحجز المعلّق
   void start() {
     if (state.flow != BookingFlow.active) return;
     _tick();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
+  // نحسب المتبقي من وقت الانتهاء نفسه في كل مرة (لا نعدّ تنازليًا)
   void _tick() {
     if (isClosed ||
         state.flow == BookingFlow.confirmed ||
@@ -4712,10 +5095,11 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
       return;
     }
     final remaining = _remaining(state.booking);
+
+    // أثناء الدفع في المتصفح لا نعلن الانتهاء بأنفسنا: الباك هو من يقرر
+    // (قد يكون المستخدم دفع في آخر لحظة). والتحقق يعطي الحالة الصحيحة
     final canExpire =
-        state.flow == BookingFlow.active ||
-        state.flow == BookingFlow.awaitingPayment ||
-        state.flow == BookingFlow.failure;
+        state.flow == BookingFlow.active || state.flow == BookingFlow.failure;
 
     if (remaining == 0 && canExpire) {
       _timer?.cancel();
@@ -4725,6 +5109,7 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
     }
   }
 
+  // الخطوة 1 من الدفع: نطلب جلسة من الباك، ثم تفتح الواجهة صفحة الدفع
   Future<void> pay() async {
     if (!state.canPay) return;
     emit(state.copyWith(flow: BookingFlow.startingPayment, clearMessage: true));
@@ -4741,7 +5126,7 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
           session: session,
         ),
       );
-      emit(state.copyWith(clearSession: true));
+      emit(state.copyWith(clearSession: true)); // الجلسة تُستهلك مرة واحدة
     } on ConflictException catch (e) {
       if (isClosed) return;
       emit(state.copyWith(flow: BookingFlow.conflict, message: e.message));
@@ -4764,69 +5149,156 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
     }
   }
 
-  /// التحقق الأمني التلقائي من السيرفر عند العودة من المتصفح بدون أي سؤال للمستخدم
+  // الخطوة 2: نسأل الباك عن حالة الحجز (لا نعتمد على قول المستخدمة إنها دفعت).
+  // يُستدعى عند العودة من المتصفح، وعند ضغط "تحقق من الدفع".
+  // - من awaitingPayment: يظهر التحقق للمستخدمة ويحاول حتى 3 مرات
+  // - من active (عودة عادية إلى التطبيق): تحقق صامت بمحاولة واحدة، بلا وميض في الواجهة
   Future<void> verifyPaymentOnServer() async {
-    if (isClosed ||
-        state.flow == BookingFlow.confirmed ||
-        state.flow == BookingFlow.verifyingPayment) {
+    final previous = state.flow;
+    if (isClosed || _verifying) return;
+    if (previous != BookingFlow.awaitingPayment &&
+        previous != BookingFlow.active) {
       return;
     }
 
-    final previousFlow = state.flow;
-    emit(state.copyWith(flow: BookingFlow.verifyingPayment, clearMessage: true));
+    final silent = previous == BookingFlow.active;
+    _verifying = true;
+    if (!silent) {
+      emit(
+        state.copyWith(flow: BookingFlow.verifyingPayment, clearMessage: true),
+      );
+    }
 
     try {
-      final updated = await repository.syncBookingStatus(state.booking.id);
+      Booking? server;
+      final attempts = silent ? 1 : 3;
+      // قد يتأخر وصول التأكيد لحظات: نحاول بفارق ثانيتين
+      for (var i = 0; i < attempts; i++) {
+        if (i > 0) await Future.delayed(const Duration(seconds: 2));
+        if (isClosed) return;
+        server = await _readFromServer();
+        if (server != null && server.status != BookingStatus.pending) break;
+      }
       if (isClosed) return;
+      _applyServerResult(server, previous: previous, silent: silent);
+    } on ApiException catch (e) {
+      if (isClosed) return;
+      _restore(previous, silent: silent, message: e.message);
+    } catch (_) {
+      if (isClosed) return;
+      _restore(
+        previous,
+        silent: silent,
+        message: 'تعذّر التحقق من الدفع، حاولي مرة أخرى',
+      );
+    } finally {
+      _verifying = false;
+    }
+  }
 
-      if (updated != null && updated.status == BookingStatus.confirmed) {
+  Future<Booking?> _readFromServer() async {
+    // وضع العرض الاحتياطي (بلا باك): جلسة mock:// تُعتبر مدفوعة محليًا
+    if (_lastSession?.checkoutUrl.startsWith('mock://') ?? false) {
+      final paid = state.booking.copyWith(status: BookingStatus.confirmed);
+      try {
+        await repository.saveBooking(paid);
+      } catch (_) {}
+      return paid;
+    }
+    return repository.refreshBooking(state.booking.id);
+  }
+
+  // نعيد الحالة التي كنا فيها قبل التحقق (ومعها رسالة إن لم يكن التحقق صامتًا)
+  void _restore(
+    BookingFlow previous, {
+    required bool silent,
+    required String message,
+  }) {
+    if (silent) return;
+    emit(
+      state.copyWith(
+        flow: _deadlinePassed ? BookingFlow.expired : previous,
+      ),
+    );
+    _toast(message);
+  }
+
+  void _applyServerResult(
+    Booking? server, {
+    required BookingFlow previous,
+    required bool silent,
+  }) {
+    if (server == null) {
+      _restore(
+        previous,
+        silent: silent,
+        message: 'لم يظهر هذا الحجز في الخادم. حدّثي حجوزاتك ثم حاولي مجددًا',
+      );
+      return;
+    }
+
+    switch (server.status) {
+      case BookingStatus.confirmed:
         _timer?.cancel();
         final receipt = PaymentReceipt(
-          booking: updated,
-          session:
-              _lastSession ??
-              PaymentSession(
-                gateway: 'sandbox',
-                sessionId: '',
-                amount: updated.totalPrice,
-                currency: updated.currency,
-                checkoutUrl: updated.paymentUrl ?? '',
-              ),
-          paidAt: DateTime.now(),
+          booking: server,
+          session: PaymentSession(
+            gateway:
+                server.paymentGateway ?? _lastSession?.gateway ?? 'sandbox',
+            sessionId:
+                server.paymentReference ?? _lastSession?.sessionId ?? '',
+            amount: server.totalPrice,
+            currency: server.currency,
+            checkoutUrl: server.paymentUrl ?? _lastSession?.checkoutUrl ?? '',
+          ),
+          paidAt: server.confirmedAt ?? DateTime.now(),
         );
         emit(
           state.copyWith(
-            booking: updated,
+            booking: server,
             flow: BookingFlow.confirmed,
             receipt: receipt,
           ),
         );
-        emit(state.copyWith(clearReceipt: true));
-      } else if (updated != null && updated.status == BookingStatus.cancelled) {
+        emit(state.copyWith(clearReceipt: true)); // الإيصال يُستهلك مرة واحدة
+      case BookingStatus.cancelled:
         _timer?.cancel();
-        emit(state.copyWith(booking: updated, flow: BookingFlow.cancelled));
-      } else {
-        // السيرفر لم يؤكد الدفع بعد: نعود للحالة النشطة ليستمر العدّاد أو يعيد فتح المتصفح
+        emit(state.copyWith(booking: server, flow: BookingFlow.cancelled));
+      case BookingStatus.expired:
+        _timer?.cancel();
         emit(
           state.copyWith(
-            booking: updated ?? state.booking,
-            flow: _deadlinePassed ? BookingFlow.expired : previousFlow,
+            booking: server,
+            flow: BookingFlow.expired,
+            secondsRemaining: 0,
           ),
         );
-      }
-    } catch (_) {
-      if (isClosed) return;
-      emit(
-        state.copyWith(
-          flow: _deadlinePassed ? BookingFlow.expired : previousFlow,
-        ),
-      );
+      case BookingStatus.pending:
+        if (server.isHoldExpired) {
+          _timer?.cancel();
+          emit(
+            state.copyWith(
+              booking: server,
+              flow: BookingFlow.expired,
+              secondsRemaining: 0,
+            ),
+          );
+        } else if (silent) {
+          // عودة عادية إلى التطبيق ولم يتغير شيء: لا نفعل شيئًا
+          return;
+        } else {
+          emit(state.copyWith(booking: server, flow: previous));
+          _toast(
+            'لم يصل تأكيد الدفع من الخادم بعد. إن أكملتِ الدفع '
+            'فانتظري قليلًا ثم اضغطي «تحقق من الدفع»',
+          );
+        }
     }
   }
 
+  // إلغاء الحجز المعلّق
   Future<void> cancel() async {
     if (!state.canCancel) return;
-    final wasConfirmed = state.flow == BookingFlow.confirmed;
 
     emit(state.copyWith(flow: BookingFlow.cancelling, clearMessage: true));
     try {
@@ -4843,9 +5315,7 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
       if (isClosed) return;
       emit(
         state.copyWith(
-          flow: wasConfirmed
-              ? BookingFlow.confirmed
-              : (_deadlinePassed ? BookingFlow.expired : BookingFlow.failure),
+          flow: _deadlinePassed ? BookingFlow.expired : BookingFlow.failure,
           message: e.message,
         ),
       );
@@ -4853,11 +5323,17 @@ class BookingDetailsCubit extends Cubit<BookingDetailsState> {
       if (isClosed) return;
       emit(
         state.copyWith(
-          flow: wasConfirmed ? BookingFlow.confirmed : BookingFlow.failure,
+          flow: BookingFlow.failure,
           message: 'تعذّر إلغاء الحجز، حاول مرة أخرى',
         ),
       );
     }
+  }
+
+  // رسالة عابرة: نصدرها ثم نمسحها لتظهر مرة واحدة
+  void _toast(String text) {
+    emit(state.copyWith(message: text));
+    emit(state.copyWith(clearMessage: true));
   }
 
   @override
@@ -4945,6 +5421,7 @@ import '../../domain/entities/payment_session.dart';
 import '../../domain/repositories/booking_repository.dart';
 import '../cubit/booking_details_cubit.dart';
 import 'payment_success_screen.dart';
+import 'ticket_screen.dart';
 
 enum _LeaveChoice { cancelBooking, leave, stay }
 
@@ -5050,6 +5527,12 @@ class BookingDetailsScreen extends StatelessWidget {
             backgroundColor: AppColors.error,
           ),
         );
+    } else if (state.message != null &&
+        state.flow == BookingFlow.awaitingPayment) {
+      // رسالة هادئة (مثل: لم يصل التأكيد بعد)، وليست خطأ
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(state.message!)));
     }
   }
 
@@ -5268,9 +5751,7 @@ class BookingDetailsScreen extends StatelessWidget {
   }
 
   Widget _payButton(BuildContext context, BookingDetailsState state) {
-    final isLoading =
-        state.flow == BookingFlow.startingPayment ||
-        state.flow == BookingFlow.verifyingPayment;
+    final isLoading = state.flow == BookingFlow.startingPayment;
 
     return SizedBox(
       width: double.infinity,
@@ -5300,9 +5781,7 @@ class BookingDetailsScreen extends StatelessWidget {
                 color: state.canPay ? Colors.white : Colors.grey.shade600,
               ),
         label: Text(
-          state.flow == BookingFlow.verifyingPayment
-              ? 'جارٍ التحقق من الدفع...'
-              : 'ادفع الآن عبر المتصفح',
+          'ادفع الآن عبر المتصفح',
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
@@ -5314,7 +5793,6 @@ class BookingDetailsScreen extends StatelessWidget {
   }
 
   Widget _cancelButton(BuildContext context, BookingDetailsState state) {
-    final paid = state.flow == BookingFlow.confirmed;
     return SizedBox(
       width: double.infinity,
       height: 48,
@@ -5328,7 +5806,7 @@ class BookingDetailsScreen extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
           ),
         ),
-        onPressed: state.canCancel ? () => _confirmCancel(context, paid) : null,
+        onPressed: state.canCancel ? () => _confirmCancel(context, false) : null,
         child: state.flow == BookingFlow.cancelling
             ? const SizedBox(
                 width: 20,
@@ -5349,8 +5827,10 @@ class BookingDetailsScreen extends StatelessWidget {
   List<Widget> _bottomSection(BuildContext context, BookingDetailsState state) {
     switch (state.flow) {
       case BookingFlow.confirmed:
+        final hasTicketCode =
+            (state.booking.ticketCode ?? '').trim().isNotEmpty;
         return [
-          if (state.booking.paymentUrl != null) ...[
+          if (hasTicketCode) ...[
             SizedBox(
               width: double.infinity,
               height: 52,
@@ -5361,7 +5841,14 @@ class BookingDetailsScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                   ),
                 ),
-                onPressed: () => _openUrl(context, state.booking.paymentUrl),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => TicketScreen(booking: state.booking),
+                    ),
+                  );
+                },
                 icon: const Icon(Icons.qr_code_2, color: Colors.white),
                 label: const Text(
                   'عرض التذكرة (QR)',
@@ -5375,7 +5862,12 @@ class BookingDetailsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
-          _cancelButton(context, state),
+          // الباك لا يسمح بإلغاء الحجز المدفوع من هذه النقطة
+          const Text(
+            'إلغاء الحجز المدفوع غير متاح من التطبيق حاليًا.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
         ];
       case BookingFlow.expired:
         return [
@@ -5414,10 +5906,21 @@ class BookingDetailsScreen extends StatelessWidget {
             onPressed: () => Navigator.pop(context, true),
           ),
         ];
-      case BookingFlow.active:
-      case BookingFlow.startingPayment:
       case BookingFlow.awaitingPayment:
       case BookingFlow.verifyingPayment:
+        // الدفع بدأ في المتصفح: نعرض بطاقة الانتظار مع زر التحقق من الباك
+        return [
+          _AwaitingPaymentCard(
+            isChecking: state.flow == BookingFlow.verifyingPayment,
+            onCheck: () =>
+                context.read<BookingDetailsCubit>().verifyPaymentOnServer(),
+            onReopen: () => _openUrl(context, state.booking.paymentUrl),
+          ),
+          const SizedBox(height: 12),
+          _cancelButton(context, state),
+        ];
+      case BookingFlow.active:
+      case BookingFlow.startingPayment:
       case BookingFlow.failure:
       case BookingFlow.cancelling:
         return [
@@ -5426,6 +5929,111 @@ class BookingDetailsScreen extends StatelessWidget {
           _cancelButton(context, state),
         ];
     }
+  }
+}
+
+// بطاقة "بانتظار إتمام الدفع في المتصفح": التحقق يتم من الباك وليس من جواب المستخدمة
+class _AwaitingPaymentCard extends StatelessWidget {
+  final bool isChecking;
+  final VoidCallback onCheck;
+  final VoidCallback onReopen;
+
+  const _AwaitingPaymentCard({
+    required this.isChecking,
+    required this.onCheck,
+    required this.onReopen,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.primaryBlue.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.hourglass_top_rounded, color: AppColors.primaryBlue),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'بانتظار إتمام الدفع في المتصفح',
+                  style: TextStyle(
+                    color: AppColors.primaryBlue,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'أكّدي الدفع في صفحة المتصفح ثم عودي إلى التطبيق، وسيتحقق من '
+            'الدفع تلقائيًا من الخادم. وإن لم تظهر التذكرة، اضغطي «تحقق من الدفع».',
+            style: TextStyle(color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 48,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.successGreen,
+                disabledBackgroundColor: AppColors.successGreen.withValues(
+                  alpha: 0.6,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: isChecking ? null : onCheck,
+              child: isChecking
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Colors.white,
+                          ),
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          'جارٍ التحقق من الدفع...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    )
+                  : const Text(
+                      'تحقق من الدفع',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: isChecking ? null : onReopen,
+            icon: const Icon(Icons.open_in_browser, size: 18),
+            label: const Text('فتح صفحة الدفع مرة أخرى'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -5628,6 +6236,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/di/injection.dart';
 import 'package:wijha_app/core/widgets/app_bottom_nav.dart';
+import 'package:wijha_app/features/account/presentation/screens/account_screen.dart';
 import '../../domain/entities/booking.dart';
 import '../../domain/repositories/booking_repository.dart';
 import '../cubit/my_bookings_cubit.dart';
@@ -5737,9 +6346,10 @@ class _MyBookingsView extends StatelessWidget {
               // العودة إلى الشاشة الأولى (الرحلات)
               Navigator.popUntil(context, (route) => route.isFirst);
             } else if (i == 2) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(const SnackBar(content: Text('قريبًا')));
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (_) => const AccountScreen()),
+              );
             }
           },
         ),
@@ -5817,15 +6427,14 @@ class _BookingsList extends StatelessWidget {
   }
 }
 
-
 ===== FILE: lib\features\bookings\presentation\screens\payment_success_screen.dart =====
 
 import 'package:flutter/material.dart';
 import 'package:wijha_app/core/constants/app_colors.dart';
 import 'package:wijha_app/core/utils/date_formatter.dart';
 import 'package:wijha_app/core/utils/price_formatter.dart';
-import 'package:wijha_app/core/utils/url_opener.dart';
 import '../../domain/entities/payment_receipt.dart';
+import 'ticket_screen.dart';
 
 /// شاشة تظهر تلقائيًا عند اكتمال الدفع: علامة نجاح متحركة وإيصال بالتفاصيل،
 /// مع زر لعرض التذكرة (QR).
@@ -5833,15 +6442,13 @@ class PaymentSuccessScreen extends StatelessWidget {
   final PaymentReceipt receipt;
   const PaymentSuccessScreen({super.key, required this.receipt});
 
-  Future<void> _showTicket(BuildContext context) async {
-    final url = receipt.booking.paymentUrl;
-    if (url == null) return;
-    final ok = await openExternalUrl(url);
-    if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تعذّر فتح المتصفح')),
-      );
-    }
+  void _showTicket(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TicketScreen(booking: receipt.booking),
+      ),
+    );
   }
 
   @override
@@ -5952,8 +6559,8 @@ class PaymentSuccessScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  if (b.paymentUrl != null)
-                    SizedBox(
+                  if ((b.ticketCode ?? '').isNotEmpty)
+                  SizedBox(
                       width: double.infinity,
                       height: 52,
                       child: ElevatedButton.icon(
@@ -6027,6 +6634,154 @@ class PaymentSuccessScreen extends StatelessWidget {
   }
 }
 
+
+===== FILE: lib\features\bookings\presentation\screens\ticket_screen.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:wijha_app/core/constants/app_colors.dart';
+import 'package:wijha_app/core/utils/date_formatter.dart';
+import '../../domain/entities/booking.dart';
+
+/// تذكرة الحجز المؤكد: رمز QR مولَّد داخل التطبيق من ticket_code القادم من الباك.
+class TicketScreen extends StatelessWidget {
+  final Booking booking;
+  const TicketScreen({super.key, required this.booking});
+
+  @override
+  Widget build(BuildContext context) {
+    final b = booking;
+    final code = b.ticketCode ?? '';
+    final hasRoute = b.origin != null && b.destination != null;
+    final dep = b.departureTime;
+
+    return Scaffold(
+      backgroundColor: AppColors.backgroundLight,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: AppColors.primaryNavy,
+        centerTitle: true,
+        title: const Text(
+          'تذكرة السفر',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.grey.shade200),
+            ),
+            child: Column(
+              children: [
+                if (hasRoute)
+                  Text(
+                    '${b.origin} ← ${b.destination}',
+                    textDirection: TextDirection.rtl,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryNavy,
+                    ),
+                  ),
+                if (dep != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    formatDeparture(dep),
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+
+                // رمز الـ QR (خلفية بيضاء ليسهل مسحه)
+                if (code.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: QrImageView(
+                      data: code,
+                      version: QrVersions.auto,
+                      size: 240,
+                      backgroundColor: Colors.white,
+                    ),
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      'رمز التذكرة غير متوفر بعد. حدّثي حجوزاتك ثم افتحي التذكرة مجددًا.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.textSecondary),
+                    ),
+                  ),
+
+                if (code.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  const Text(
+                    'أبرزي هذا الرمز عند الصعود إلى الحافلة',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    code,
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primaryNavy,
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
+                const Divider(),
+                _row('رقم الحجز', '#${b.id}'),
+                if (b.busNumber.isNotEmpty) _row('الحافلة', b.busNumber),
+                _row('المقاعد', b.seatNumbers.join('، ')),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(String title, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(title, style: TextStyle(color: Colors.grey.shade600)),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 ===== FILE: lib\features\bookings\presentation\widgets\booking_card.dart =====
 
@@ -6247,7 +7002,6 @@ class _PendingStripState extends State<_PendingStrip> {
   }
 }
 
-
 ===== FILE: lib\features\bookings\presentation\widgets\hold_banner.dart =====
 
 import 'dart:async';
@@ -6401,6 +7155,1720 @@ class _HoldBannerState extends State<HoldBanner> {
   }
 }
 
+
+===== FILE: lib\features\staff\data\datasources\staff_remote_data_source.dart =====
+
+import 'package:wijha_app/core/network/api_client.dart';
+import 'package:wijha_app/core/network/api_endpoints.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import '../../domain/entities/staff_trip.dart';
+import '../models/staff_trip_model.dart';
+import '../models/ticket_check_in_model.dart';
+import '../models/trip_manifest_model.dart';
+
+/// طلبات مسار السائق إلى الباك
+class StaffRemoteDataSource {
+  final ApiClient client;
+  StaffRemoteDataSource(this.client);
+
+  // GET /staff/trips
+  Future<List<StaffTrip>> fetchTrips() async {
+    final json = await client.get(ApiEndpoints.staffTrips);
+    return StaffTripModel.parseList(json);
+  }
+
+  // GET /staff/trips/{id}/manifest
+  Future<TripManifestModel> fetchManifest(int tripId) async {
+    final json = await client.get(ApiEndpoints.staffManifest(tripId));
+    return TripManifestModel.fromJson(json);
+  }
+
+  // POST /staff/tickets/verify  { ticket_code, trip_id }
+  Future<TicketCheckInModel> verifyTicket(String ticketCode, int tripId) async {
+    final json = await client.post(
+      ApiEndpoints.staffVerifyTicket,
+      body: {'ticket_code': ticketCode, 'trip_id': tripId},
+    );
+    if (json['success'] == false) {
+      throw UnknownException(json['message']?.toString());
+    }
+    return TicketCheckInModel.fromJson(json);
+  }
+}
+
+===== FILE: lib\features\staff\data\models\staff_trip_model.dart =====
+
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../../domain/entities/staff_trip.dart';
+
+class StaffTripModel extends StaffTrip {
+  const StaffTripModel({
+    required super.id,
+    required super.origin,
+    required super.destination,
+    required super.departureTime,
+    required super.busNumber,
+    required super.capacity,
+    required super.confirmedSeats,
+    required super.checkedInSeats,
+  });
+
+  // عنصر: { id, origin, destination, departure_time, bus_number,
+  //         capacity, confirmed_seats, checked_in_seats }
+  factory StaffTripModel.fromJson(Map<String, dynamic> json) {
+    final id = asInt(json['id']);
+    if (id == null) {
+      throw const FormatException('رحلة بلا رقم');
+    }
+    return StaffTripModel(
+      id: id,
+      origin: json['origin']?.toString() ?? '',
+      destination: json['destination']?.toString() ?? '',
+      departureTime: asDate(json['departure_time']),
+      busNumber: json['bus_number']?.toString() ?? '',
+      capacity: asInt(json['capacity']) ?? 0,
+      confirmedSeats: asInt(json['confirmed_seats']) ?? 0,
+      checkedInSeats: asInt(json['checked_in_seats']) ?? 0,
+    );
+  }
+
+  // الرد: { success, data: [ ...رحلات ] } (ونقبل أيضًا data.data إن أضاف الباك ترقيمًا)
+  static List<StaffTrip> parseList(Map<String, dynamic> json) {
+    final raw = json['data'];
+    final List items = raw is List
+        ? raw
+        : (raw is Map && raw['data'] is List ? raw['data'] as List : const []);
+
+    final trips = <StaffTrip>[];
+    for (final item in items) {
+      if (item is! Map<String, dynamic>) continue;
+      try {
+        trips.add(StaffTripModel.fromJson(item));
+      } catch (_) {
+        // نتجاهل أي سجل تالف بدل أن تنهار القائمة كلها
+      }
+    }
+    return trips;
+  }
+}
+
+===== FILE: lib\features\staff\data\models\ticket_check_in_model.dart =====
+
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../../domain/entities/ticket_check_in.dart';
+
+class TicketCheckInModel extends TicketCheckIn {
+  const TicketCheckInModel({
+    required super.bookingId,
+    required super.passengerName,
+    required super.seats,
+    required super.checkedInAt,
+    required super.message,
+  });
+
+  // { success: true, message, data: { booking_id, passenger_name, seats, checked_in_at } }
+  factory TicketCheckInModel.fromJson(Map<String, dynamic> json) {
+    final dataRaw = json['data'];
+    final data = dataRaw is Map<String, dynamic>
+        ? dataRaw
+        : const <String, dynamic>{};
+
+    return TicketCheckInModel(
+      bookingId: asInt(data['booking_id']),
+      passengerName: data['passenger_name']?.toString() ?? '',
+      seats: (data['seats'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      checkedInAt: asDate(data['checked_in_at']),
+      message:
+          json['message']?.toString() ?? 'تذكرة صالحة، تم تسجيل الصعود',
+    );
+  }
+}
+
+===== FILE: lib\features\staff\data\models\trip_manifest_model.dart =====
+
+import 'package:wijha_app/core/network/api_exception.dart';
+import 'package:wijha_app/core/utils/json_parsing.dart';
+import '../../domain/entities/trip_manifest.dart';
+
+class ManifestPassengerModel extends ManifestPassenger {
+  const ManifestPassengerModel({
+    required super.bookingId,
+    required super.ticketCode,
+    required super.name,
+    required super.email,
+    required super.seats,
+    required super.checkedIn,
+    required super.checkedInAt,
+  });
+
+  factory ManifestPassengerModel.fromJson(Map<String, dynamic> json) {
+    final id = asInt(json['booking_id']);
+    if (id == null) {
+      throw const FormatException('راكب بلا رقم حجز');
+    }
+    return ManifestPassengerModel(
+      bookingId: id,
+      ticketCode: json['ticket_code']?.toString() ?? '',
+      name: json['passenger']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      seats: (json['seats'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      checkedIn: json['checked_in'] == true,
+      checkedInAt: asDate(json['checked_in_at']),
+    );
+  }
+}
+
+class TripManifestModel extends TripManifest {
+  const TripManifestModel({
+    required super.tripId,
+    required super.route,
+    required super.departureTime,
+    required super.busNumber,
+    required super.capacity,
+    required super.bookedSeats,
+    required super.checkedInSeats,
+    required super.passengers,
+  });
+
+  // { success, data: { trip_id, route, departure_time, bus_number, capacity,
+  //   total_booked, total_checked_in, passengers: [ ... ] } }
+  factory TripManifestModel.fromJson(Map<String, dynamic> json) {
+    final data = json['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const UnknownException('رد غير متوقع من الخادم');
+    }
+
+    final passengers = <ManifestPassenger>[];
+    for (final item in (data['passengers'] as List? ?? const [])) {
+      if (item is! Map<String, dynamic>) continue;
+      try {
+        passengers.add(ManifestPassengerModel.fromJson(item));
+      } catch (_) {
+        // نتجاهل أي سجل تالف بدل أن تنهار القائمة كلها
+      }
+    }
+
+    return TripManifestModel(
+      tripId: asInt(data['trip_id']) ?? 0,
+      route: data['route']?.toString() ?? '',
+      departureTime: asDate(data['departure_time']),
+      busNumber: data['bus_number']?.toString() ?? '',
+      capacity: asInt(data['capacity']) ?? 0,
+      // total_booked و total_checked_in يحسبان المقاعد لا الحجوزات
+      bookedSeats: asInt(data['total_booked']) ?? 0,
+      checkedInSeats: asInt(data['total_checked_in']) ?? 0,
+      passengers: passengers,
+    );
+  }
+}
+
+===== FILE: lib\features\staff\data\repositories\staff_repository_impl.dart =====
+
+import 'package:wijha_app/core/network/api_exception.dart';
+import '../../domain/entities/staff_trip.dart';
+import '../../domain/entities/ticket_check_in.dart';
+import '../../domain/entities/trip_manifest.dart';
+import '../../domain/repositories/staff_repository.dart';
+import '../datasources/staff_remote_data_source.dart';
+
+class StaffRepositoryImpl implements StaffRepository {
+  final StaffRemoteDataSource remote;
+  StaffRepositoryImpl(this.remote);
+
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+    r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static const _invalidCodeMessage =
+      'رمز التذكرة غير صالح. امسحي رمز QR صحيحًا أو أعيدي كتابته';
+
+  // لا نلتقط الأخطاء هنا: تصل كما هي (ApiException) إلى الـ Cubit
+  @override
+  Future<List<StaffTrip>> getTrips() => remote.fetchTrips();
+
+  @override
+  Future<TripManifest> getManifest(int tripId) => remote.fetchManifest(tripId);
+
+  @override
+  Future<TicketCheckIn> verifyTicket({
+    required String ticketCode,
+    required int tripId,
+  }) async {
+    final code = ticketCode.trim();
+
+    // رمز ليس بصيغة UUID: لا نرسل طلبًا أصلًا
+    if (!_uuid.hasMatch(code)) {
+      throw const ValidationException(_invalidCodeMessage, {});
+    }
+
+    try {
+      return await remote.verifyTicket(code, tripId);
+    } on ValidationException catch (e) {
+      // رسالة الباك عن صيغة الرمز إنجليزية: نستبدلها برسالة عربية.
+      // أما رفض التذكرة (مستخدمة، غير مدفوعة، رحلة أخرى) فرسالته عربية فنتركها
+      if (e.errors.containsKey('ticket_code')) {
+        throw ValidationException(_invalidCodeMessage, e.errors);
+      }
+      rethrow;
+    }
+  }
+}
+
+===== FILE: lib\features\staff\domain\entities\staff_trip.dart =====
+
+import 'package:equatable/equatable.dart';
+
+/// رحلة من قائمة رحلات السائق
+class StaffTrip extends Equatable {
+  final int id;
+  final String origin;
+  final String destination;
+  final DateTime? departureTime;
+  final String busNumber;
+  final int capacity; // سعة الحافلة (مقاعد)
+  final int confirmedSeats; // المقاعد المحجوزة والمؤكدة
+  final int checkedInSeats; // المقاعد التي صعد أصحابها
+
+  const StaffTrip({
+    required this.id,
+    required this.origin,
+    required this.destination,
+    required this.departureTime,
+    required this.busNumber,
+    required this.capacity,
+    required this.confirmedSeats,
+    required this.checkedInSeats,
+  });
+
+  // المقاعد المحجوزة التي لم يصعد أصحابها بعد
+  int get waitingSeats {
+    final n = confirmedSeats - checkedInSeats;
+    return n < 0 ? 0 : n;
+  }
+
+  @override
+  List<Object?> get props => [
+    id,
+    origin,
+    destination,
+    departureTime,
+    busNumber,
+    capacity,
+    confirmedSeats,
+    checkedInSeats,
+  ];
+}
+
+===== FILE: lib\features\staff\domain\entities\ticket_check_in.dart =====
+
+import 'package:equatable/equatable.dart';
+
+/// نتيجة تحقق ناجح من تذكرة (تسجيل صعود راكب)
+class TicketCheckIn extends Equatable {
+  final int? bookingId;
+  final String passengerName;
+  final List<String> seats;
+  final DateTime? checkedInAt;
+  final String message; // رسالة الباك للعرض
+
+  const TicketCheckIn({
+    required this.bookingId,
+    required this.passengerName,
+    required this.seats,
+    required this.checkedInAt,
+    required this.message,
+  });
+
+  @override
+  List<Object?> get props => [
+    bookingId,
+    passengerName,
+    seats,
+    checkedInAt,
+    message,
+  ];
+}
+
+===== FILE: lib\features\staff\domain\entities\trip_manifest.dart =====
+
+import 'package:equatable/equatable.dart';
+
+/// حجز واحد في مانيفست الرحلة (قد يضم أكثر من مقعد)
+class ManifestPassenger extends Equatable {
+  final int bookingId;
+  final String ticketCode;
+  final String name;
+  final String email;
+  final List<String> seats;
+  final bool checkedIn;
+  final DateTime? checkedInAt;
+
+  const ManifestPassenger({
+    required this.bookingId,
+    required this.ticketCode,
+    required this.name,
+    required this.email,
+    required this.seats,
+    required this.checkedIn,
+    required this.checkedInAt,
+  });
+
+  @override
+  List<Object?> get props => [
+    bookingId,
+    ticketCode,
+    name,
+    email,
+    seats,
+    checkedIn,
+    checkedInAt,
+  ];
+}
+
+/// مانيفست رحلة: ملخص الرحلة وقائمة الحجوزات
+class TripManifest extends Equatable {
+  final int tripId;
+  final String route; // مثل: حماة - دمشق
+  final DateTime? departureTime;
+  final String busNumber;
+  final int capacity; // سعة الحافلة (مقاعد)
+  final int bookedSeats; // المقاعد المحجوزة (وليس عدد الحجوزات)
+  final int checkedInSeats; // المقاعد التي صعد أصحابها
+  final List<ManifestPassenger> passengers;
+
+  const TripManifest({
+    required this.tripId,
+    required this.route,
+    required this.departureTime,
+    required this.busNumber,
+    required this.capacity,
+    required this.bookedSeats,
+    required this.checkedInSeats,
+    required this.passengers,
+  });
+
+  int get remainingSeats => bookedSeats - checkedInSeats;
+
+  @override
+  List<Object?> get props => [
+    tripId,
+    route,
+    departureTime,
+    busNumber,
+    capacity,
+    bookedSeats,
+    checkedInSeats,
+    passengers,
+  ];
+}
+
+===== FILE: lib\features\staff\domain\repositories\staff_repository.dart =====
+
+import '../entities/staff_trip.dart';
+import '../entities/ticket_check_in.dart';
+import '../entities/trip_manifest.dart';
+
+abstract class StaffRepository {
+  // رحلات السائق
+  Future<List<StaffTrip>> getTrips();
+
+  // مانيفست رحلة: ركابها وحالة صعود كل منهم
+  Future<TripManifest> getManifest(int tripId);
+
+  // التحقق من تذكرة وتسجيل صعود صاحبها (يرمي ApiException عند الرفض)
+  Future<TicketCheckIn> verifyTicket({
+    required String ticketCode,
+    required int tripId,
+  });
+}
+
+===== FILE: lib\features\staff\presentation\cubit\manifest_cubit.dart =====
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import '../../domain/entities/trip_manifest.dart';
+import '../../domain/repositories/staff_repository.dart';
+
+enum ManifestStatus { loading, loaded, failure }
+
+class ManifestState extends Equatable {
+  final ManifestStatus status;
+  final TripManifest? manifest;
+  final String? errorMessage;
+
+  const ManifestState({
+    this.status = ManifestStatus.loading,
+    this.manifest,
+    this.errorMessage,
+  });
+
+  @override
+  List<Object?> get props => [status, manifest, errorMessage];
+}
+
+class ManifestCubit extends Cubit<ManifestState> {
+  final StaffRepository repository;
+  final int tripId;
+  ManifestCubit(this.repository, this.tripId) : super(const ManifestState());
+
+  // silent = true: تحديث دون دوران تحميل، وإن فشل نُبقي ما هو معروض
+  Future<void> load({bool silent = false}) async {
+    if (!silent) emit(const ManifestState());
+    try {
+      final m = await repository.getManifest(tripId);
+      if (isClosed) return;
+      emit(ManifestState(status: ManifestStatus.loaded, manifest: m));
+    } on ApiException catch (e) {
+      if (isClosed) return;
+      _fail(silent, e.message);
+    } catch (_) {
+      if (isClosed) return;
+      _fail(silent, 'حدث خطأ غير متوقع');
+    }
+  }
+
+  void _fail(bool silent, String message) {
+    if (silent && state.manifest != null) return;
+    emit(ManifestState(status: ManifestStatus.failure, errorMessage: message));
+  }
+}
+
+===== FILE: lib\features\staff\presentation\cubit\scan_ticket_cubit.dart =====
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import '../../domain/entities/ticket_check_in.dart';
+import '../../domain/repositories/staff_repository.dart';
+
+enum ScanStatus { idle, verifying, success, failure }
+
+class ScanState extends Equatable {
+  final ScanStatus status;
+  final TicketCheckIn? result; // عند النجاح
+  final String? message; // رسالة الباك (نجاح أو رفض)
+
+  const ScanState({this.status = ScanStatus.idle, this.result, this.message});
+
+  @override
+  List<Object?> get props => [status, result, message];
+}
+
+class ScanTicketCubit extends Cubit<ScanState> {
+  final StaffRepository repository;
+  final int tripId;
+
+  // الكاميرا تلتقط الرمز نفسه عشرات المرات في الثانية: نمنع التكرار
+  String? _lastCode;
+  DateTime? _lastAt;
+  static const _cooldown = Duration(seconds: 3);
+
+  ScanTicketCubit(this.repository, this.tripId) : super(const ScanState());
+
+  Future<void> verify(String rawCode) async {
+    final code = rawCode.trim();
+    if (code.isEmpty) return;
+
+    // أثناء التحقق أو عرض نتيجة: نتجاهل أي قراءة جديدة
+    if (state.status != ScanStatus.idle) return;
+
+    final now = DateTime.now();
+    if (code == _lastCode &&
+        _lastAt != null &&
+        now.difference(_lastAt!) < _cooldown) {
+      return;
+    }
+    _lastCode = code;
+    _lastAt = now;
+
+    emit(const ScanState(status: ScanStatus.verifying));
+    try {
+      final result = await repository.verifyTicket(
+        ticketCode: code,
+        tripId: tripId,
+      );
+      if (isClosed) return;
+      emit(
+        ScanState(
+          status: ScanStatus.success,
+          result: result,
+          message: result.message,
+        ),
+      );
+    } on ApiException catch (e) {
+      if (isClosed) return;
+      emit(ScanState(status: ScanStatus.failure, message: e.message));
+    } catch (_) {
+      if (isClosed) return;
+      emit(
+        const ScanState(
+          status: ScanStatus.failure,
+          message: 'حدث خطأ غير متوقع',
+        ),
+      );
+    }
+  }
+
+  // "مسح التالي": نعود للاستعداد، وتبدأ مهلة منع التكرار من الآن
+  // حتى لا تُقرأ التذكرة نفسها فورًا ما دامت أمام الكاميرا
+  void next() {
+    if (state.status != ScanStatus.success &&
+        state.status != ScanStatus.failure) {
+      return;
+    }
+    _lastAt = DateTime.now();
+    emit(const ScanState());
+  }
+}
+
+===== FILE: lib\features\staff\presentation\cubit\staff_trips_cubit.dart =====
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/network/api_exception.dart';
+import '../../domain/entities/staff_trip.dart';
+import '../../domain/repositories/staff_repository.dart';
+
+enum StaffTripsStatus { loading, loaded, failure }
+
+int _byTime(StaffTrip a, StaffTrip b) {
+  final x = a.departureTime;
+  final y = b.departureTime;
+  if (x == null && y == null) return 0;
+  if (x == null) return 1;
+  if (y == null) return -1;
+  return x.compareTo(y);
+}
+
+class StaffTripsState extends Equatable {
+  final StaffTripsStatus status;
+  final List<StaffTrip> trips;
+  final String? errorMessage;
+
+  const StaffTripsState({
+    this.status = StaffTripsStatus.loading,
+    this.trips = const [],
+    this.errorMessage,
+  });
+
+  @override
+  List<Object?> get props => [status, trips, errorMessage];
+}
+
+class StaffTripsCubit extends Cubit<StaffTripsState> {
+  final StaffRepository repository;
+  StaffTripsCubit(this.repository) : super(const StaffTripsState());
+
+  // silent = true: لا نستبدل القائمة بدوران التحميل (للسحب للتحديث)،
+  // وإن فشل التحديث الصامت نُبقي القائمة المعروضة
+  Future<void> load({bool silent = false}) async {
+    if (!silent) emit(const StaffTripsState());
+    try {
+      final trips = await repository.getTrips();
+      if (isClosed) return;
+      final sorted = [...trips]..sort(_byTime);
+      emit(StaffTripsState(status: StaffTripsStatus.loaded, trips: sorted));
+    } on ApiException catch (e) {
+      if (isClosed) return;
+      _fail(silent, e.message);
+    } catch (_) {
+      if (isClosed) return;
+      _fail(silent, 'حدث خطأ غير متوقع');
+    }
+  }
+
+  void _fail(bool silent, String message) {
+    if (silent && state.trips.isNotEmpty) return;
+    emit(StaffTripsState(status: StaffTripsStatus.failure, errorMessage: message));
+  }
+}
+
+===== FILE: lib\features\staff\presentation\screens\manifest_screen.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/constants/app_colors.dart';
+import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/core/utils/date_formatter.dart';
+import '../../domain/entities/trip_manifest.dart';
+import '../../domain/repositories/staff_repository.dart';
+import '../cubit/manifest_cubit.dart';
+import 'scan_ticket_screen.dart';
+/// مانيفست رحلة: ملخص الصعود وقائمة الحجوزات وحالة صعود كل منها
+class ManifestScreen extends StatelessWidget {
+  final int tripId;
+  final String? title;
+  const ManifestScreen({super.key, required this.tripId, this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => ManifestCubit(sl<StaffRepository>(), tripId)..load(),
+      child: _ManifestView(tripId: tripId, title: title),
+          );
+  }
+}
+
+class _ManifestView extends StatelessWidget {
+  final int tripId;
+  final String? title;
+  const _ManifestView({required this.tripId, this.title});
+
+  // بعد العودة من المسح نحدّث القائمة لتظهر حالات الصعود الجديدة
+  Future<void> _scan(BuildContext context) async {
+    final cubit = context.read<ManifestCubit>();
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanTicketScreen(tripId: tripId, title: title),
+      ),
+    );
+    if (!cubit.isClosed) cubit.load(silent: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.backgroundLight,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: AppColors.primaryNavy,
+        centerTitle: true,
+        title: Text(
+          title ?? 'قائمة الركاب',
+          textDirection: TextDirection.rtl,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'تحديث',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => context.read<ManifestCubit>().load(),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: AppColors.primaryBlue,
+        foregroundColor: Colors.white,
+        onPressed: () => _scan(context),
+        icon: const Icon(Icons.qr_code_scanner),
+        label: const Text(
+          'مسح تذكرة',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: BlocBuilder<ManifestCubit, ManifestState>(        builder: (context, state) {
+          switch (state.status) {
+            case ManifestStatus.loading:
+              return const Center(child: CircularProgressIndicator());
+            case ManifestStatus.failure:
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.wifi_off_rounded,
+                        size: 48,
+                        color: Colors.grey.shade500,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        state.errorMessage ?? 'تعذّر تحميل القائمة',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () => context.read<ManifestCubit>().load(),
+                        child: const Text('إعادة المحاولة'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            case ManifestStatus.loaded:
+              return _Loaded(manifest: state.manifest!);
+          }
+        },
+      ),
+    );
+  }
+}
+
+class _Loaded extends StatelessWidget {
+  final TripManifest manifest;
+  const _Loaded({required this.manifest});
+
+  @override
+  Widget build(BuildContext context) {
+    // من لم يصعدوا أولًا (هم المطلوب متابعتهم)، ثم من صعدوا
+    final passengers = [...manifest.passengers]
+      ..sort((a, b) {
+        if (a.checkedIn != b.checkedIn) return a.checkedIn ? 1 : -1;
+        return a.bookingId.compareTo(b.bookingId);
+      });
+
+    return RefreshIndicator(
+      onRefresh: () => context.read<ManifestCubit>().load(silent: true),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),        children: [
+          _Summary(manifest: manifest),
+          const SizedBox(height: 16),
+          if (passengers.isEmpty)
+            const _EmptyPassengers()
+          else
+            for (final p in passengers) _PassengerCard(passenger: p),
+        ],
+      ),
+    );
+  }
+}
+
+class _Summary extends StatelessWidget {
+  final TripManifest manifest;
+  const _Summary({required this.manifest});
+
+  @override
+  Widget build(BuildContext context) {
+    final dep = manifest.departureTime;
+    final waiting = manifest.remainingSeats < 0 ? 0 : manifest.remainingSeats;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(
+            manifest.route,
+            textDirection: TextDirection.rtl,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 17,
+              color: AppColors.primaryNavy,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            [
+              if (dep != null) formatDeparture(dep),
+              if (manifest.busNumber.isNotEmpty) 'حافلة ${manifest.busNumber}',
+            ].join(' · '),
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              _Stat(
+                label: 'ينتظر',
+                value: '$waiting',
+                color: AppColors.warningOrange,
+              ),
+              _Stat(
+                label: 'صعد',
+                value: '${manifest.checkedInSeats}',
+                color: AppColors.successGreen,
+              ),
+              _Stat(
+                label: 'محجوز',
+                value: '${manifest.bookedSeats}',
+                color: AppColors.primaryBlue,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'الأعداد بالمقاعد · سعة الحافلة ${manifest.capacity}',
+            style: const TextStyle(color: AppColors.textLight, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Stat extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  const _Stat({required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PassengerCard extends StatelessWidget {
+  final ManifestPassenger passenger;
+  const _PassengerCard({required this.passenger});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = passenger;
+    final at = p.checkedInAt;
+
+    final (String text, Color color) = p.checkedIn
+        ? (
+            at == null ? 'صعد' : 'صعد · ${formatTime12(at)}',
+            AppColors.successGreen,
+          )
+        : ('لم يصعد', AppColors.warningOrange);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: p.checkedIn
+              ? AppColors.successGreen.withValues(alpha: 0.35)
+              : Colors.grey.shade200,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              text,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  p.name.isEmpty ? 'حجز #${p.bookingId}' : p.name,
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: AppColors.primaryNavy,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'المقاعد: ${p.seats.join('، ')}',
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyPassengers extends StatelessWidget {
+  const _EmptyPassengers();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48),
+      child: Column(
+        children: [
+          Icon(Icons.people_outline, size: 56, color: Colors.grey.shade400),
+          const SizedBox(height: 10),
+          const Text(
+            'لا توجد حجوزات مؤكدة لهذه الرحلة بعد',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppColors.primaryNavy,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+===== FILE: lib\features\staff\presentation\screens\scan_ticket_screen.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:wijha_app/core/constants/app_colors.dart';
+import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/core/utils/date_formatter.dart';
+import '../../domain/repositories/staff_repository.dart';
+import '../cubit/scan_ticket_cubit.dart';
+
+/// مسح تذكرة داخل رحلة محددة (الباك يتحقق أن التذكرة لهذه الرحلة)
+class ScanTicketScreen extends StatelessWidget {
+  final int tripId;
+  final String? title;
+  const ScanTicketScreen({super.key, required this.tripId, this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => ScanTicketCubit(sl<StaffRepository>(), tripId),
+      child: _ScanView(title: title),
+    );
+  }
+}
+
+class _ScanView extends StatefulWidget {
+  final String? title;
+  const _ScanView({this.title});
+
+  @override
+  State<_ScanView> createState() => _ScanViewState();
+}
+
+class _ScanViewState extends State<_ScanView> {
+  final _controller = MobileScannerController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onDetect(BuildContext context, BarcodeCapture capture) {
+    for (final b in capture.barcodes) {
+      final value = b.rawValue;
+      if (value != null && value.isNotEmpty) {
+        context.read<ScanTicketCubit>().verify(value);
+        break;
+      }
+    }
+  }
+
+  Future<void> _manualEntry(BuildContext context) async {
+    final cubit = context.read<ScanTicketCubit>();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ManualCodeDialog(),
+    );
+    if (code != null && code.trim().isNotEmpty) cubit.verify(code);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: true,
+        title: Text(
+          widget.title ?? 'مسح تذكرة',
+          textDirection: TextDirection.rtl,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'الفلاش',
+            icon: const Icon(Icons.flashlight_on_outlined),
+            onPressed: () => _controller.toggleTorch(),
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: MobileScanner(
+              controller: _controller,
+              onDetect: (capture) => _onDetect(context, capture),
+            ),
+          ),
+          // إطار إرشادي لموضع الرمز
+          Center(
+            child: IgnorePointer(
+              child: Container(
+                width: 250,
+                height: 250,
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white, width: 3),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: SafeArea(
+              top: false,
+              child: _Panel(onManual: () => _manualEntry(context)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ───────────── لوحة النتيجة أسفل الشاشة ─────────────
+class _Panel extends StatelessWidget {
+  final VoidCallback onManual;
+  const _Panel({required this.onManual});
+
+  Widget _box(Color color, Widget child) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: child,
+  );
+
+  Widget _nextButton(BuildContext context, Color color) => ElevatedButton(
+    style: ElevatedButton.styleFrom(
+      backgroundColor: Colors.white,
+      foregroundColor: color,
+      minimumSize: const Size.fromHeight(46),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    onPressed: () => context.read<ScanTicketCubit>().next(),
+    child: const Text(
+      'مسح التالي',
+      style: TextStyle(fontWeight: FontWeight.bold),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocConsumer<ScanTicketCubit, ScanState>(
+      listenWhen: (p, c) => p.status != c.status,
+      listener: (context, state) {
+        if (state.status == ScanStatus.success) HapticFeedback.mediumImpact();
+        if (state.status == ScanStatus.failure) HapticFeedback.heavyImpact();
+      },
+      builder: (context, state) {
+        switch (state.status) {
+          case ScanStatus.idle:
+            return _box(
+              Colors.black.withValues(alpha: 0.75),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'وجّهي الكاميرا نحو رمز QR الخاص بالراكب',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'إن لم تظهر الكاميرا فاسمحي بصلاحيتها من إعدادات الهاتف، أو أدخلي الرمز يدويًا.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white54),
+                    ),
+                    onPressed: onManual,
+                    icon: const Icon(Icons.keyboard_outlined, size: 18),
+                    label: const Text('إدخال الرمز يدويًا'),
+                  ),
+                ],
+              ),
+            );
+
+          case ScanStatus.verifying:
+            return _box(
+              Colors.black.withValues(alpha: 0.75),
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: Colors.white,
+                    ),
+                  ),
+                  SizedBox(width: 12),
+                  Text(
+                    'جارٍ التحقق من التذكرة...',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ],
+              ),
+            );
+
+          case ScanStatus.success:
+            final r = state.result;
+            final at = r?.checkedInAt;
+            return _box(
+              AppColors.successGreen,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.check_circle_outline,
+                    color: Colors.white,
+                    size: 40,
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'تم تأكيد الصعود',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (r != null && r.passengerName.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      r.passengerName,
+                      style: const TextStyle(color: Colors.white, fontSize: 16),
+                    ),
+                  ],
+                  if (r != null && r.seats.isNotEmpty)
+                    Text(
+                      'المقاعد: ${r.seats.join('، ')}',
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                  if (at != null)
+                    Text(
+                      'وقت الصعود: ${formatTime12(at)}',
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                  const SizedBox(height: 12),
+                  _nextButton(context, AppColors.successGreen),
+                ],
+              ),
+            );
+
+          case ScanStatus.failure:
+            return _box(
+              AppColors.errorRed,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.cancel_outlined, color: Colors.white, size: 40),
+                  const SizedBox(height: 6),
+                  Text(
+                    state.message ?? 'تعذّر التحقق من التذكرة',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _nextButton(context, AppColors.errorRed),
+                ],
+              ),
+            );
+        }
+      },
+    );
+  }
+}
+
+// ───────────── إدخال الرمز يدويًا ─────────────
+class _ManualCodeDialog extends StatefulWidget {
+  const _ManualCodeDialog();
+
+  @override
+  State<_ManualCodeDialog> createState() => _ManualCodeDialogState();
+}
+
+class _ManualCodeDialogState extends State<_ManualCodeDialog> {
+  final _c = TextEditingController();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('إدخال رمز التذكرة'),
+      content: TextField(
+        controller: _c,
+        autofocus: true,
+        textDirection: TextDirection.ltr,
+        decoration: const InputDecoration(
+          hintText: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('إلغاء'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _c.text),
+          child: const Text('تحقق'),
+        ),
+      ],
+    );
+  }
+}
+
+===== FILE: lib\features\staff\presentation\screens\staff_home_screen.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:wijha_app/core/constants/app_colors.dart';
+import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/features/account/presentation/screens/account_screen.dart';
+import 'package:wijha_app/features/auth/domain/entities/auth_user.dart';
+import 'package:wijha_app/features/auth/domain/repositories/auth_repository.dart';
+
+/// الشاشة الرئيسية للسائق. (مؤقتة: رحلات السائق والمسح تُضاف في الخطوات التالية)
+class StaffHomeScreen extends StatelessWidget {
+  const StaffHomeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.backgroundLight,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: AppColors.primaryNavy,
+        centerTitle: true,
+        title: const Text(
+          'لوحة السائق',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'الحساب',
+            icon: const Icon(Icons.person_outline),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const AccountScreen(showNav: false),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: Center(
+        child: FutureBuilder<AuthUser?>(
+          future: sl<AuthRepository>().getCurrentUser(),
+          builder: (context, snapshot) {
+            final name = snapshot.data?.name ?? '';
+            return Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.directions_bus_filled_outlined,
+                    size: 64,
+                    color: Colors.grey.shade400,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    name.isEmpty ? 'أهلًا بك' : 'أهلًا $name',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryNavy,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'ستظهر هنا رحلاتك قريبًا.',
+                    style: TextStyle(color: AppColors.textSecondary),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+===== FILE: lib\features\staff\presentation\screens\staff_trips_screen.dart =====
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:wijha_app/core/constants/app_colors.dart';
+import 'package:wijha_app/core/di/injection.dart';
+import 'package:wijha_app/core/utils/date_formatter.dart';
+import 'package:wijha_app/features/account/presentation/screens/account_screen.dart';
+import '../../domain/entities/staff_trip.dart';
+import '../../domain/repositories/staff_repository.dart';
+import '../cubit/staff_trips_cubit.dart';
+import 'manifest_screen.dart';
+
+/// الشاشة الرئيسية للسائق: رحلاته وعدد المقاعد التي صعدت في كل منها
+class StaffTripsScreen extends StatelessWidget {
+  const StaffTripsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => StaffTripsCubit(sl<StaffRepository>())..load(),
+      child: const _StaffTripsView(),
+    );
+  }
+}
+
+class _StaffTripsView extends StatelessWidget {
+  const _StaffTripsView();
+
+  Future<void> _openManifest(BuildContext context, StaffTrip trip) async {
+    final cubit = context.read<StaffTripsCubit>();
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManifestScreen(
+          tripId: trip.id,
+          title: '${trip.origin} ← ${trip.destination}',
+        ),
+      ),
+    );
+    // قد تتغير أعداد الصعود أثناء وجودنا في المانيفست
+    if (!cubit.isClosed) cubit.load(silent: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.backgroundLight,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: AppColors.primaryNavy,
+        centerTitle: true,
+        title: const Text(
+          'رحلات السائق',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'تحديث',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => context.read<StaffTripsCubit>().load(),
+          ),
+          IconButton(
+            tooltip: 'الحساب',
+            icon: const Icon(Icons.person_outline),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const AccountScreen(showNav: false),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: BlocBuilder<StaffTripsCubit, StaffTripsState>(
+        builder: (context, state) {
+          switch (state.status) {
+            case StaffTripsStatus.loading:
+              return const Center(child: CircularProgressIndicator());
+            case StaffTripsStatus.failure:
+              return _ErrorView(
+                message: state.errorMessage ?? 'تعذّر تحميل الرحلات',
+                onRetry: () => context.read<StaffTripsCubit>().load(),
+              );
+            case StaffTripsStatus.loaded:
+              return RefreshIndicator(
+                onRefresh: () =>
+                    context.read<StaffTripsCubit>().load(silent: true),
+                child: state.trips.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: const [_EmptyView()],
+                      )
+                    : ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                        children: [
+                          for (final t in state.trips)
+                            _TripCard(
+                              trip: t,
+                              onTap: () => _openManifest(context, t),
+                            ),
+                        ],
+                      ),
+              );
+          }
+        },
+      ),
+    );
+  }
+}
+
+class _TripCard extends StatelessWidget {
+  final StaffTrip trip;
+  final VoidCallback onTap;
+  const _TripCard({required this.trip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final dep = trip.departureTime;
+    final confirmed = trip.confirmedSeats;
+    final progress = confirmed == 0
+        ? 0.0
+        : (trip.checkedInSeats / confirmed).clamp(0.0, 1.0);
+
+    final label = confirmed == 0
+        ? 'لا توجد حجوزات مؤكدة بعد'
+        : 'صعد ${trip.checkedInSeats} من $confirmed مقعد · السعة ${trip.capacity}';
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.grey.shade200),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.04),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _StatusChip(trip: trip),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${trip.origin} ← ${trip.destination}',
+                        textDirection: TextDirection.rtl,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 17,
+                          color: AppColors.primaryNavy,
+                        ),
+                      ),
+                      if (trip.busNumber.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'حافلة ${trip.busNumber}',
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Text(
+                  dep == null ? '--' : formatDeparture(dep),
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Icon(
+                  Icons.schedule,
+                  size: 16,
+                  color: AppColors.textSecondary,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 8,
+                backgroundColor: Colors.grey.shade200,
+                color: AppColors.successGreen,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusChip extends StatelessWidget {
+  final StaffTrip trip;
+  const _StatusChip({required this.trip});
+
+  @override
+  Widget build(BuildContext context) {
+    final (String text, Color color) = trip.confirmedSeats == 0
+        ? ('بلا حجوزات', AppColors.textSecondary)
+        : trip.waitingSeats == 0
+        ? ('اكتمل الصعود', AppColors.successGreen)
+        : ('ينتظر ${trip.waitingSeats}', AppColors.warningOrange);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyView extends StatelessWidget {
+  const _EmptyView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 80, horizontal: 24),
+      child: Column(
+        children: [
+          Icon(
+            Icons.directions_bus_outlined,
+            size: 64,
+            color: Colors.grey.shade400,
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'لا توجد رحلات مسندة إليك',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: AppColors.primaryNavy,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'اسحبي للأسفل للتحديث.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorView extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _ErrorView({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.wifi_off_rounded, size: 48, color: Colors.grey.shade500),
+            const SizedBox(height: 12),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: onRetry,
+              child: const Text('إعادة المحاولة'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 ===== FILE: lib\features\trips\data\datasources\trip_data_source.dart =====
 
